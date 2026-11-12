@@ -1,0 +1,254 @@
+/**
+ * 主进程 / 渲染进程共用的类型。
+ * 只放"过 IPC 的结构"，不放实现，避免两侧定义漂移。
+ */
+
+/** CLI 探测结果 */
+export interface CliStatus {
+  ok: boolean
+  /** 可执行文件的绝对路径 */
+  path?: string
+  /** 形如 2.8.0 */
+  version?: string
+  /** 命中来源：配置 / 常见目录 / PATH / 用户手选 */
+  source?: 'config' | 'common' | 'path' | 'manual'
+  /** ok=false 时的原因，直接给用户看 */
+  reason?: string
+}
+
+/** 会话状态 */
+export interface SessionState {
+  unlocked: boolean
+  /** 距自动锁定还剩多少毫秒；未解锁为 0 */
+  idleRemainingMs: number
+}
+
+/**
+ * 条目摘要。
+ * 注意：path 是**相对根组**的路径（已剥离 export 的根组名前缀），
+ * 可直接喂给 show / add / edit / rm / mv。
+ */
+export interface EntrySummary {
+  path: string
+  group: string
+  title: string
+  username?: string
+  url?: string
+}
+
+/** 当前指向的数据库文件 */
+export interface VaultTarget {
+  path: string | null
+  exists: boolean
+}
+
+export interface CreateRequest {
+  path: string
+  password: string
+}
+
+export interface UnlockRequest {
+  password: string
+}
+
+export interface UnlockResult {
+  ok: boolean
+  /** 失败时的领域错误码，见 main/cli/errors.ts */
+  code?: string
+  message?: string
+  /** 解锁成功后顺带带回来的条目，省一次往返 */
+  entries?: EntrySummary[]
+  /** KDF 体检结果（v1.1 设计的加固之一） */
+  kdf?: { raw: string; weak: boolean }
+  /** 备份抽检发现的问题（存在即说明某个备份解不开） */
+  backupAlarm?: BackupCheckState
+}
+
+/** 单条详情；password 只在显式请求时存在 */
+export interface EntryDetail {
+  path: string
+  title: string
+  username: string
+  password?: string
+  url: string
+  notes: string
+  totp?: string
+}
+
+export interface NewEntry {
+  group: string
+  title: string
+  username: string
+  password: string
+  url: string
+  notes: string
+}
+
+export interface EntryPatch {
+  title?: string
+  username?: string
+  password?: string
+  url?: string
+  notes?: string
+}
+
+/** 写操作统一返回：成功时带回最新索引，省一次往返 */
+export interface WriteResult {
+  ok: boolean
+  entries?: EntrySummary[]
+  code?: string
+  message?: string
+}
+
+/** 分组操作（新建 / 删除） */
+export interface GroupRequest {
+  groupPath: string
+}
+
+/** 移动条目到目标分组；targetGroup 为空串表示根组 */
+export interface MoveRequest {
+  entryPath: string
+  targetGroup: string
+}
+
+/** 备份条目（只读展示；恢复时用 id 定位） */
+export interface BackupEntry {
+  id: string
+  /** ISO 时间 */
+  at: string
+  size: number
+  reason: 'auto' | 'manual' | 'before-merge' | 'pre-restore'
+}
+
+/** 设置页读取的可配置项（不含任何密文） */
+export interface AppSettings {
+  idleTimeoutMs: number
+  closeToTray: boolean
+  globalShortcut: boolean
+  globalAccelerator: string
+  updateEnabled: boolean
+  updateBaseUrl: string
+  cliPath: string | null
+  vaultPath: string | null
+  appVersion: string
+}
+
+export interface SettingsPatch {
+  idleTimeoutMs?: number
+  closeToTray?: boolean
+  globalShortcut?: boolean
+  updateEnabled?: boolean
+  updateBaseUrl?: string
+}
+
+/** 浏览器填充桥状态 */
+export interface BrowserBridgeState {
+  enabled: boolean
+  /** 实际监听端口（未启用时为 0） */
+  port: number
+  /** 配对令牌（设置页展示，供粘贴到扩展） */
+  token: string
+  /** token 是否以明文存放（平台不支持 safeStorage 时为 true） */
+  tokenPlain: boolean
+  /** 本地桥是否真的在跑 */
+  running: boolean
+  message?: string
+}
+
+/** 更新检查结果（L1：只提示 + 打开下载页） */
+export interface UpdateState {
+  /** 是否配置了可用更新源 */
+  enabled: boolean
+  currentVersion: string
+  status: 'disabled' | 'idle' | 'checking' | 'up-to-date' | 'available' | 'too-old' | 'error'
+  latest?: string
+  notes?: string
+  releasePage?: string
+  downloadUrl?: string
+  size?: number
+  minSupportedVersion?: string
+  message?: string
+  /** 上次检查时间（ISO） */
+  checkedAt?: string
+}
+
+/** 冲突副本（同步工具复制出来的那一份） */
+export interface ConflictCopy {
+  path: string
+  name: string
+  size: number
+  mtimeMs: number
+  /** 数字后缀（(2)/(3)）无法与用户自建副本区分，需人工确认 */
+  suspicious: boolean
+}
+
+/** 外部变更 / 冲突副本的监视状态 */
+export interface SyncState {
+  watching: boolean
+  /** 磁盘上的库与上次已知内容不一致，等待用户决定是否载入 */
+  pendingExternalChange: boolean
+  conflicts: ConflictCopy[]
+  /** 有未传播的本地改动又遇到外部覆盖 → 提示应升级为"可能已丢失" */
+  localWritesSinceKnown: boolean
+  hasVault: boolean
+}
+
+/** 合并报告 */
+export interface MergeReport {
+  ok: boolean
+  /** false 表示预检发现没有实际变更，副本已直接归档 */
+  merged: boolean
+  actions?: Array<{ action: string; path: string }>
+  archivedAs?: string
+  code?: string
+  message?: string
+}
+
+/** 备份抽检结果（7 天一次；失败会常驻提示） */
+export interface BackupCheckState {
+  /** 检查发生的时间（ISO） */
+  at: string
+  ok: boolean
+  backupId?: string
+  error?: string
+}
+
+export interface BackupList {
+  ok: boolean
+  entries?: BackupEntry[]
+  /** 备份目录（展示给用户，便于手动复制） */
+  dir?: string
+  code?: string
+  message?: string
+}
+
+/** 重命名分组（CLI 没有 rename，实现为：建新组 + 逐条 mv + 删旧组） */
+export interface RenameGroupRequest {
+  fromGroup: string
+  toGroup: string
+}
+
+/** 长任务进度（主进程推送）。目前只有重命名分组会用。 */
+export interface ProgressEvent {
+  label: string
+  done: number
+  total: number
+  /** 正在处理的条目路径（仅用于诊断，不展示给用户） */
+  current?: string
+}
+
+/** 备注搜索（走 CLI search，会解密一次） */
+export interface SearchResult {
+  ok: boolean
+  /** 命中条目的相对路径（已去掉 CLI 输出的前导斜杠） */
+  paths?: string[]
+  /** 被 SEARCH_LIMIT 截断，提示用户缩小关键词 */
+  truncated?: boolean
+  code?: string
+  message?: string
+}
+
+/** 主进程 → 渲染进程的推送 */
+export interface LockedEvent {
+  reason: 'manual' | 'idle' | 'suspend' | 'lock-screen' | 'time-jump'
+}

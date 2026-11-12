@@ -1,0 +1,292 @@
+import { app, BrowserWindow, globalShortcut, powerMonitor, session as electronSession, shell } from 'electron'
+import { join } from 'node:path'
+import type { CliStatus, EntrySummary } from '../shared/types'
+import { ConfigStore } from './config/store'
+import { SessionStore } from './session/store'
+import { registerIpc } from './ipc'
+import { detectCli } from './cli/locator'
+import { createTray, type TrayHandle } from './tray'
+import { SyncWatcher } from './sync/engine'
+import { CH } from '../shared/channels'
+
+const isDev = !app.isPackaged
+
+// 单实例：第二个实例把已有窗口顶到前面（§3.4）
+if (!app.requestSingleInstanceLock()) {
+  app.quit()
+}
+
+let mainWindow: BrowserWindow | null = null
+let tray: TrayHandle | null = null
+/** 正在真正退出：用于区分"关窗最小化到托盘"与"退出时关窗" */
+let quitting = false
+let globalShortcutOn = false
+
+const sessionStore = new SessionStore()
+let config: ConfigStore
+let cliStatus: CliStatus = { ok: false, reason: '尚未探测' }
+let entries: EntrySummary[] = []
+const throttle = { failures: 0, until: 0 }
+const clipboardTimer: { id: NodeJS.Timeout | null } = { id: null }
+/** 上次已知的库文件指纹，供写闸门比对 */
+let vaultFp: { mtimeMs: number; size: number } | null = null
+/** 写操作进行中标志（同步监视据此忽略自己造成的文件变化） */
+const writeState = { active: false }
+let syncWatcher: SyncWatcher | null = null
+/** 库的本地化根组名，用于把 merge 输出里的绝对路径剥成相对路径 */
+let rootName = ''
+
+function applyCsp(): void {
+  // dev 需要 localhost + ws（Vite HMR）；生产收紧到 self
+  const csp = isDev
+    ? "default-src 'self' 'unsafe-inline' http://localhost:* ws://localhost:*; script-src 'self' 'unsafe-inline' http://localhost:*"
+    : "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'"
+
+  electronSession.defaultSession.webRequest.onHeadersReceived((details, cb) => {
+    cb({ responseHeaders: { ...details.responseHeaders, 'Content-Security-Policy': [csp] } })
+  })
+}
+
+function createWindow(): void {
+  mainWindow = new BrowserWindow({
+    width: 1100,
+    height: 720,
+    minWidth: 860,
+    minHeight: 560,
+    show: false,
+    backgroundColor: '#111318',
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.js'),
+      sandbox: true,
+      contextIsolation: true,
+      nodeIntegration: false,
+      webviewTag: false,
+      spellcheck: false,
+    },
+  })
+
+  mainWindow.on('ready-to-show', () => mainWindow?.show())
+
+  // 关窗默认最小化到托盘（§4.9）；退出流程不受影响
+  mainWindow.on('close', (e) => {
+    if (!quitting && config.get().window.closeToTray) {
+      e.preventDefault()
+      mainWindow?.hide()
+    }
+  })
+
+  // 外部链接一律走系统浏览器
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https:\/\//.test(url)) void shell.openExternal(url)
+    return { action: 'deny' }
+  })
+
+  // 开发期自检：渲染进程是否真的挂载、有没有 console 报错（生产不打日志）
+  if (isDev) {
+    mainWindow.webContents.on('console-message', (...args: unknown[]) => {
+      const detail = args[1] as { message?: string; level?: string } | number | undefined
+      console.log('[renderer]', typeof detail === 'object' ? `${detail?.level}: ${detail?.message}` : JSON.stringify(args.slice(1, 4)))
+    })
+    mainWindow.webContents.on('did-finish-load', () => {
+      void mainWindow?.webContents
+        .executeJavaScript(
+          `({ url: location.href, mounted: !!document.querySelector('#app')?.children.length, api: typeof window.api, veilLeaked: !!document.querySelector('.veil') })`,
+        )
+        .then((info) => console.log('[selfcheck]', JSON.stringify(info)))
+        .catch((e) => console.log('[selfcheck] failed', String(e)))
+    })
+  }
+
+  if (isDev && process.env['ELECTRON_RENDERER_URL']) {
+    void mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
+  } else {
+    void mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+  }
+}
+
+function showWindow(): void {
+  if (!mainWindow) {
+    createWindow()
+    return
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.focus()
+}
+
+function hideWindow(): void {
+  mainWindow?.hide()
+}
+
+function toggleWindow(): void {
+  if (mainWindow?.isVisible() && !mainWindow.isMinimized()) hideWindow()
+  else showWindow()
+}
+
+function quitApp(): void {
+  quitting = true
+  app.quit()
+}
+
+/**
+ * 注册/注销全局快捷键。失败只 warn，不阻断（与系统或输入法冲突是常态）。
+ * 返回实际是否生效。
+ */
+function applyGlobalShortcut(on: boolean): boolean {
+  globalShortcut.unregisterAll()
+  if (!on) {
+    globalShortcutOn = false
+    return false
+  }
+  const accel = config.get().shortcuts.accelerator
+  try {
+    const ok = globalShortcut.register(accel, () => toggleWindow())
+    if (!ok) console.warn('[shortcut] 注册失败（可能已被占用）：%s', accel)
+    globalShortcutOn = ok
+    return ok
+  } catch (err) {
+    console.warn('[shortcut] 注册异常：', err instanceof Error ? err.message : String(err))
+    globalShortcutOn = false
+    return false
+  }
+}
+
+app.on('second-instance', () => {
+  showWindow()
+})
+
+app.whenReady().then(async () => {
+  config = new ConfigStore(app.getPath('userData'))
+  sessionStore.setIdleTimeout(config.get().session.idleTimeoutMs)
+  applyCsp()
+
+  syncWatcher = new SyncWatcher({
+    getVaultPath: () => config.get().vaultPath,
+    isSelfWriting: () => writeState.active,
+    knownFile: join(app.getPath('userData'), 'sync-state.json'),
+    onState: (st) => {
+      if (isDev) {
+        console.log('[sync] 外部变更=%s 冲突副本=%d', st.pendingExternalChange, st.conflicts.length)
+      }
+      mainWindow?.webContents.send(CH.pushSyncState, st)
+    },
+  })
+
+  registerIpc({
+    config,
+    session: sessionStore,
+    getWebContents: () => mainWindow?.webContents ?? null,
+    getCli: () => cliStatus,
+    setCli: (s) => {
+      cliStatus = s
+    },
+    getEntries: () => entries,
+    setEntries: (e) => {
+      entries = e
+    },
+    throttle,
+    backupDir: join(app.getPath('userData'), 'backups'),
+    backupCheckFile: join(app.getPath('userData'), 'backup-check.json'),
+    getFp: () => vaultFp,
+    setFp: (fp) => {
+      vaultFp = fp
+    },
+    clipboardTimer,
+    writeState,
+    sync: syncWatcher
+      ? {
+          getState: () => syncWatcher!.getState(),
+          markSelfWrite: () => syncWatcher!.markSelfWrite(),
+          markReloaded: () => syncWatcher!.markReloaded(),
+        }
+      : undefined,
+    getRootName: () => rootName,
+    setRootName: (n) => {
+      rootName = n
+    },
+    setGlobalShortcut: (on) => {
+      const ok = applyGlobalShortcut(on)
+      config.patch({ shortcuts: { ...config.get().shortcuts, globalToggle: ok } })
+      return ok
+    },
+  })
+
+  // 启动即探测（不等界面），失败也不弹窗，界面自己展示
+  cliStatus = await detectCli({
+    configuredPath: config.get().cli.path ?? undefined,
+    minVersion: config.get().cli.minVersion,
+  })
+
+  // 系统事件一律锁定（§4.9）
+  powerMonitor.on('suspend', () => sessionStore.lock('suspend'))
+  powerMonitor.on('shutdown', () => sessionStore.lock('suspend'))
+  powerMonitor.on('lock-screen', () => sessionStore.lock('lock-screen'))
+  powerMonitor.on('user-did-resign-active', () => sessionStore.lock('lock-screen'))
+
+  // 系统时间跳变检测：改系统时间可以绕过空闲锁定，所以用"墙钟 vs 单调时钟"的漂移判断
+  let lastWall = Date.now()
+  let lastMono = process.uptime()
+  setInterval(() => {
+    const wall = Date.now()
+    const mono = process.uptime()
+    const drift = Math.abs(wall - lastWall - (mono - lastMono) * 1000)
+    if (drift > 5 * 60 * 1000) {
+      console.warn('[clock] 检测到系统时间跳变 %dms，已锁定', Math.round(drift))
+      sessionStore.lock('time-jump')
+    }
+    lastWall = wall
+    lastMono = mono
+  }, 30_000)
+
+  createWindow()
+
+  // 托盘（失败不影响主流程）
+  tray = createTray({
+    getWindow: () => mainWindow,
+    showWindow,
+    hideWindow,
+    isUnlocked: () => sessionStore.isUnlocked(),
+    lock: () => sessionStore.lock('manual'),
+    getVaultPath: () => config.get().vaultPath,
+    isGlobalShortcutOn: () => globalShortcutOn,
+    toggleGlobalShortcut: () => {
+      const ok = applyGlobalShortcut(!globalShortcutOn)
+      config.patch({ shortcuts: { ...config.get().shortcuts, globalToggle: ok } })
+      return ok
+    },
+    getAccelerator: () => config.get().shortcuts.accelerator,
+    quit: quitApp,
+  })
+
+  syncWatcher.start()
+  console.log('[tray] created:', tray.ok)
+  applyGlobalShortcut(config.get().shortcuts.globalToggle)
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+  })
+})
+
+app.on('window-all-closed', () => {
+  sessionStore.lock('manual')
+  if (process.platform !== 'darwin') app.quit()
+})
+
+app.on('before-quit', () => {
+  quitting = true
+})
+
+app.on('will-quit', () => {
+  sessionStore.lock('manual')
+  if (clipboardTimer.id) clearTimeout(clipboardTimer.id)
+  globalShortcut.unregisterAll()
+  syncWatcher?.stop()
+  tray?.destroy()
+})
+
+// 渲染进程若被强制刷新，会话也一并作废（避免"界面还在但密钥已丢"的中间态）
+app.on('web-contents-created', (_e, contents) => {
+  contents.on('did-start-navigation', (_ev, _url, isInPlace, isMainFrame) => {
+    if (isMainFrame && !isInPlace) sessionStore.lock('manual')
+  })
+})

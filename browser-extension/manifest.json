@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "KPVault 填充",
+  "version": "0.1.0",
+  "description": "从本机 KPVault 应用填充/保存密码（需应用在运行且已解锁）",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA4rvU+rA+/74taDGVOgx8+DtzIUIBXj5YnTSP2/bSlo7ASlICwFekLhNVlXEw8WHKwCm8AUPvcV3D8Ntkj+UCnz7w1z1DqcIKc/LK4G9gQP6/FG7ihGBEILAY7ksDzU1LLRDlcCY9B3UO6oRxKdQCsdlClWXexwhIZpZSa4XTroonv1ccM/4CBKInI2392UEoqqMr0tXM8UdaBIxzieP+dwPxPPElusNedBg6s9lAcmBbnCIXlpg+5lIDNpit7YDnIEWjhqLY3eEkgK99Xq4Ppb8eialgaDNiJfltBXqFV1dqx1I8kvwzNiyqM1KiTcnrdMqniDiWY0r67L9rgIvq8wIDAQAB",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "KPVault 填充"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

@@ -1,0 +1,134 @@
+import { existsSync } from 'node:fs'
+import { runCli } from '../cli/runner'
+import { ERROR_MESSAGE, mapCliError, type CliErrorCode } from '../cli/errors'
+import type { EntrySummary } from '../../shared/types'
+
+/** 带领域错误码的异常，ipc 层统一转成 { ok:false, code, message } */
+export class VaultError extends Error {
+  constructor(
+    public readonly code: CliErrorCode,
+    message?: string,
+  ) {
+    super(message ?? ERROR_MESSAGE[code])
+    this.name = 'VaultError'
+  }
+}
+
+export interface IndexResult {
+  entries: EntrySummary[]
+  /** export 里带的根组名（zh-CN 实测为「密码」），仅用于诊断展示 */
+  rootName: string
+}
+
+/** 极简 CSV 解析：支持双引号包裹与 "" 转义（实测 notes 含逗号/换行/引号时转义正常） */
+export function parseCsvLine(line: string): string[] {
+  const cells: string[] = []
+  let cur = ''
+  let quoted = false
+  for (let i = 0; i < line.length; i += 1) {
+    const c = line[i]
+    if (quoted) {
+      if (c === '"' && line[i + 1] === '"') {
+        cur += '"'
+        i += 1
+      } else if (c === '"') {
+        quoted = false
+      } else {
+        cur += c
+      }
+    } else if (c === '"') {
+      quoted = true
+    } else if (c === ',') {
+      cells.push(cur)
+      cur = ''
+    } else {
+      cur += c
+    }
+  }
+  cells.push(cur)
+  return cells
+}
+
+function columnIndex(header: string[], name: string, fallback: number): number {
+  const i = header.findIndex((h) => h.trim().toLowerCase() === name.toLowerCase())
+  return i >= 0 ? i : fallback
+}
+
+/**
+ * 用一次 `export -f csv` 建索引。
+ *
+ * 关键（实测 A-6）：export 的 Group 列是 `<根组名>/<相对路径>`，
+ * 而 show/add/edit/rm/mv 只接受**相对根组**的路径 —— 所以必须剥掉首段。
+ * 根组名随系统语言变化，绝对不能硬编码。
+ */
+export async function buildIndex(cliPath: string, dbPath: string, secret: Buffer): Promise<IndexResult> {
+  if (!existsSync(dbPath)) throw new VaultError('VAULT_NOT_FOUND')
+
+  const r = await runCli(cliPath, ['export', '-f', 'csv', dbPath], { stdin: [secret], timeoutMs: 30_000 })
+  if (r.code !== 0) {
+    throw new VaultError(mapCliError({ code: r.code, stderr: r.stderr, timedOut: r.timedOut, fileExists: true }))
+  }
+
+  const lines = r.stdout.split(/\r?\n/).filter((l) => l.trim() !== '')
+  if (lines.length === 0) return { entries: [], rootName: '' }
+
+  const header = parseCsvLine(lines[0])
+  const iGroup = columnIndex(header, 'Group', 0)
+  const iTitle = columnIndex(header, 'Title', 1)
+  const iUser = columnIndex(header, 'Username', 2)
+  // 密码列（index 3）刻意不取值：索引只保留非敏感字段
+
+  const rows = lines.slice(1).map(parseCsvLine)
+
+  // 根组名取"所有行首段里出现次数最多的那个"。
+  // 不能只看第一行：若首条恰好在根组，它的 Group 列就是「密码」本身（不含 "/"），
+  // 用 old 的 `firstGroup.includes('/')` 判定会得到空 rootName，
+  // 结果是整库路径都不剥离前缀（根组条目 group 变成「密码」）——已由测试暴露。
+  const segCount = new Map<string, number>()
+  for (const cells of rows) {
+    const g = cells[iGroup] ?? ''
+    const seg = g.split('/')[0]
+    if (seg) segCount.set(seg, (segCount.get(seg) ?? 0) + 1)
+  }
+  const rootName = [...segCount.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? ''
+
+  const rel = (group: string): string => {
+    if (!group) return ''
+    const parts = group.split('/')
+    return rootName && parts[0] === rootName ? parts.slice(1).join('/') : group
+  }
+
+  const entries: EntrySummary[] = rows.map((cells) => {
+    const group = rel(cells[iGroup] ?? '')
+    const title = cells[iTitle] ?? ''
+    return {
+      group,
+      title,
+      path: group ? `${group}/${title}` : title,
+      username: cells[iUser] || undefined,
+    }
+  })
+
+  return { entries, rootName }
+}
+
+/** KDF 体检（§8.6 加固 1）：只读一行，用来判断是否需要提示用户提升强度 */
+export async function checkKdf(
+  cliPath: string,
+  dbPath: string,
+  secret: Buffer,
+): Promise<{ raw: string; weak: boolean } | undefined> {
+  const r = await runCli(cliPath, ['db-info', dbPath], { stdin: [secret], timeoutMs: 20_000 })
+  if (r.code !== 0) return undefined
+
+  // 标签是本地化的，这里按"含 KDF 的那一行"整体取值，不认标签名
+  const line = r.stdout.split(/\r?\n/).find((l) => /KDF/i.test(l))?.trim()
+  if (!line) return undefined
+
+  const raw = line.replace(/^[^:：]*[:：]\s*/, '')
+  const isAes = /AES/i.test(raw)
+  const rounds = Number((/[（(]\s*([\d\s]+)\s*次/.exec(raw)?.[1] ?? '0').replace(/\s/g, ''))
+  // AES-KDF 1000 万轮以下视为偏弱；Argon2 无法从这行拿到内存参数，暂不判弱
+  const weak = isAes && rounds > 0 && rounds < 10_000_000
+  return { raw, weak }
+}

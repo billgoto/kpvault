@@ -1,0 +1,171 @@
+/** 扩展弹窗：配对 + 查询候选 + 填充/保存 */
+
+const $ = (id) => document.getElementById(id)
+
+const DEFAULTS = { port: 47823, token: '' }
+
+async function getConfig() {
+  const s = await chrome.storage.local.get(DEFAULTS)
+  return { port: Number(s.port) || DEFAULTS.port, token: String(s.token || '') }
+}
+
+async function rpc(type, payload = {}) {
+  return chrome.runtime.sendMessage({ scope: 'kpvault', type, payload })
+}
+
+async function activeTab() {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
+  return tab
+}
+
+async function pageMessage(tabId, action, payload) {
+  try {
+    return await chrome.tabs.sendMessage(tabId, { scope: 'kpvault-page', action, payload })
+  } catch {
+    return { ok: false, message: '当前页面不支持（刷新一下页面再试）' }
+  }
+}
+
+function showError(msg) {
+  $('error').textContent = msg || ''
+}
+
+function renderStatus(state) {
+  if (!state || state.ok === false) {
+    $('status').textContent = '未连接'
+    $('status').className = 'err'
+    showError(state?.message || '')
+    return
+  }
+  $('status').className = state.locked ? 'muted' : 'ok'
+  $('status').textContent = state.locked
+    ? '已连接，但 KPVault 处于锁定状态（请先在应用里解锁）'
+    : `已连接 KPVault ${state.version || ''}`
+}
+
+async function paintMatches(items) {
+  const box = $('matches')
+  box.textContent = ''
+  if (!items || items.length === 0) {
+    const p = document.createElement('p')
+    p.className = 'muted'
+    p.textContent = '这个站点没有匹配的条目。'
+    box.appendChild(p)
+    return
+  }
+  const tab = await activeTab()
+  for (const it of items) {
+    const row = document.createElement('div')
+    row.className = 'item'
+
+    const left = document.createElement('div')
+    left.className = 'title'
+    const t = document.createElement('div')
+    t.textContent = it.title
+    const u = document.createElement('div')
+    u.className = 'user'
+    u.textContent = it.username || '(无用户名)'
+    left.append(t, u)
+
+    const btn = document.createElement('button')
+    btn.className = 'primary'
+    btn.textContent = '填充'
+    btn.addEventListener('click', async () => {
+      btn.disabled = true
+      btn.textContent = '等待确认…'
+      showError('')
+      const r = await rpc('reveal', { path: it.path, url: tab?.url ?? '' })
+      btn.disabled = false
+      btn.textContent = '填充'
+      if (!r?.ok) {
+        showError(r?.message || '获取密码失败')
+        return
+      }
+      const filled = await pageMessage(tab.id, 'fill', {
+        username: r.username || it.username,
+        password: r.password,
+      })
+      if (!filled?.ok) showError(filled?.message || '填充失败')
+      else window.close()
+    })
+
+    row.append(left, btn)
+    box.appendChild(row)
+  }
+}
+
+async function refresh() {
+  showError('')
+  const tab = await activeTab()
+  if (!tab?.url || !/^https?:/i.test(tab.url)) {
+    $('status').textContent = '当前页面不是普通网页'
+    return
+  }
+  const hello = await rpc('hello')
+  renderStatus(hello)
+  if (!hello?.ok) return
+
+  const q = await rpc('query', { url: tab.url })
+  if (!q?.ok) {
+    showError(q?.message || '查询失败')
+    return
+  }
+  await paintMatches(q.items)
+}
+
+async function init() {
+  const { token, port } = await getConfig()
+  $('port').value = String(port)
+
+  if (!token) {
+    $('pair').classList.remove('hidden')
+    $('status').textContent = '还没有配对'
+    return
+  }
+
+  $('main').classList.remove('hidden')
+  await refresh()
+}
+
+$('saveToken').addEventListener('click', async () => {
+  const token = $('token').value.trim()
+  const port = Number($('port').value.trim()) || 47823
+  if (!token) {
+    showError('请粘贴令牌')
+    return
+  }
+  await chrome.storage.local.set({ token, port })
+  $('pair').classList.add('hidden')
+  $('main').classList.remove('hidden')
+  await refresh()
+})
+
+$('refresh').addEventListener('click', () => void refresh())
+
+$('save').addEventListener('click', async () => {
+  showError('')
+  const tab = await activeTab()
+  if (!tab?.id || !tab.url) return
+  const got = await pageMessage(tab.id, 'collect')
+  if (!got?.ok) {
+    showError(got?.message || '读不到表单内容')
+    return
+  }
+  if (!got.password) {
+    showError('密码框是空的，先输入再保存')
+    return
+  }
+  const r = await rpc('save', {
+    url: got.url || tab.url,
+    username: got.username,
+    password: got.password,
+  })
+  if (!r?.ok) {
+    showError(r?.message || '保存失败')
+    return
+  }
+  $('status').textContent = `已保存：${r.path}`
+  $('status').className = 'ok'
+})
+
+void init()

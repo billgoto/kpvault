@@ -1,0 +1,95 @@
+import type {
+  AppSettings, BackupCheckState, BackupList, BrowserBridgeState, CliStatus, MergeReport, SettingsPatch,
+  SyncState, UpdateState, CreateRequest, EntryDetail, EntryPatch, EntrySummary, GroupRequest,
+  LockedEvent, MoveRequest, NewEntry, ProgressEvent, RenameGroupRequest, SearchResult, SessionState,
+  UnlockResult, VaultTarget, WriteResult,
+} from './types'
+
+/**
+ * preload 暴露给渲染进程的接口契约。
+ * 主/渲染两侧都只依赖这个接口，避免互相 import 实现文件。
+ */
+export interface VaultApi {
+  cli: {
+    status(): Promise<CliStatus>
+    detect(): Promise<CliStatus>
+    choosePath(path: string): Promise<CliStatus | { ok: false; reason: string }>
+    /** 打开目录选择框；会自动在目录（及下一层）里找 keepassxc-cli.exe */
+    pickDirectory(): Promise<CliStatus | { ok: false; reason: string }>
+    /** 兜底：直接选 keepassxc-cli.exe 文件 */
+    pickExe(): Promise<CliStatus | { ok: false; reason: string }>
+    openDownloadPage(): Promise<{ ok: boolean }>
+  }
+  vault: {
+    unlock(password: string): Promise<UnlockResult>
+    lock(): Promise<{ ok: boolean }>
+    state(): Promise<SessionState>
+    list(): Promise<{ ok: boolean; entries?: EntrySummary[]; code?: string }>
+    onLocked(cb: (e: LockedEvent) => void): () => void
+    /** 备份列表（只读目录，不需要解锁） */
+    listBackups(): Promise<BackupList>
+    /** 立即备份（manual，不参与自动轮转） */
+    backupNow(): Promise<{ ok: boolean; id?: string; code?: string; message?: string }>
+    /** 从备份恢复：先校验可读 → 另存当前库 → 覆盖 → 重建索引 */
+    restoreBackup(id: string): Promise<WriteResult>
+    /** 在文件管理器中打开备份目录 */
+    openBackupFolder(): Promise<{ ok: boolean }>
+    /** 立即做一次备份可读性抽检（忽略 7 天间隔）；没有备份时 state 为 null */
+    checkBackup(): Promise<{ ok: boolean; state?: BackupCheckState | null; code?: string; message?: string }>
+    /** 当前外部变更 / 冲突副本状态 */
+    syncState(): Promise<SyncState>
+    /** 用户确认载入外部变更：重建索引并刷新已知哈希 */
+    reloadExternal(): Promise<WriteResult>
+    /** 把冲突副本合并进主库（合并前自动备份，合并后归档副本） */
+    mergeConflict(copyPath: string): Promise<MergeReport>
+    /** 在文件管理器中打开库所在目录 */
+    openVaultFolder(): Promise<{ ok: boolean }>
+    /** 订阅同步状态推送 */
+    onSyncState(cb: (s: SyncState) => void): () => void
+    /** 当前更新状态（含当前版本、是否启用更新源） */
+    updateState(): Promise<UpdateState>
+    /** 检查更新；manual=true 时失败会给出原因，自动检查静默 */
+    checkUpdate(manual?: boolean): Promise<UpdateState>
+    /** 用系统浏览器打开发布页（只允许白名单域名） */
+    openReleasePage(url: string): Promise<{ ok: boolean; message?: string }>
+    /** 订阅更新状态推送 */
+    onUpdateState(cb: (s: UpdateState) => void): () => void
+    /** 浏览器填充桥状态 */
+    browserState(): Promise<BrowserBridgeState>
+    /** 开启/关闭浏览器填充桥 */
+    setBrowserEnabled(enabled: boolean): Promise<BrowserBridgeState>
+    /** 重新生成配对令牌（旧令牌立即失效） */
+    regenerateBrowserToken(): Promise<BrowserBridgeState>
+    /** 在文件管理器中打开扩展目录 */
+    openExtensionFolder(): Promise<{ ok: boolean }>
+    /** 读取设置 */
+    getSettings(): Promise<AppSettings>
+    /** 修改设置（改动立即生效） */
+    patchSettings(patch: SettingsPatch): Promise<AppSettings>
+    /** 当前指向哪个库文件（未配置时为 null） */
+    target(): Promise<VaultTarget>
+    /** 新建库：弹"另存为"，返回选择的路径（已存在则拒绝） */
+    pickNewPath(): Promise<{ ok: true; path: string } | { ok: false; reason: string }>
+    /** 打开已有库：弹"打开文件"，选中即写配置 */
+    pickExisting(): Promise<{ ok: true; path: string } | { ok: false; reason: string }>
+    create(req: CreateRequest): Promise<UnlockResult>
+    show(path: string, withPassword?: boolean): Promise<{ ok: boolean; detail?: EntryDetail; code?: string; message?: string }>
+    add(entry: NewEntry): Promise<WriteResult>
+    edit(path: string, patch: EntryPatch): Promise<WriteResult>
+    remove(path: string): Promise<WriteResult>
+    /** 复制密码到剪贴板，主进程负责自动清除 */
+    copyPassword(path: string): Promise<{ ok: boolean; code?: string; message?: string }>
+    /** 新建分组（已存在视为成功） */
+    createGroup(req: GroupRequest): Promise<WriteResult>
+    /** 删除分组：整组连同条目进回收站 */
+    removeGroup(req: GroupRequest): Promise<WriteResult>
+    /** 移动条目；targetGroup 为空串表示根组 */
+    moveEntry(req: MoveRequest): Promise<WriteResult>
+    /** 搜备注（走 CLI search，一次解密） */
+    search(term: string): Promise<SearchResult>
+    /** 重命名分组：内部逐条 mv，条目多时较慢，期间会推送 vault:progress */
+    renameGroup(req: RenameGroupRequest): Promise<WriteResult>
+    /** 订阅长任务进度；返回取消订阅函数 */
+    onProgress(cb: (e: ProgressEvent) => void): () => void
+  }
+}

@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      body {
+        width: 320px;
+        margin: 0;
+        padding: 12px;
+        background: #111318;
+        color: #e6e8ee;
+        font: 13px/1.6 system-ui, 'Microsoft YaHei', sans-serif;
+      }
+      h1 {
+        font-size: 13px;
+        margin: 0 0 8px;
+        font-weight: 600;
+      }
+      .muted {
+        color: #8b93a7;
+        font-size: 12px;
+      }
+      .err {
+        color: #ff8b8b;
+        font-size: 12px;
+        white-space: pre-wrap;
+      }
+      .ok {
+        color: #7ddc9a;
+        font-size: 12px;
+      }
+      input {
+        width: 100%;
+        box-sizing: border-box;
+        padding: 7px 9px;
+        font: inherit;
+        color: inherit;
+        background: #0e1015;
+        border: 1px solid #2a2f3a;
+        border-radius: 7px;
+      }
+      button {
+        font: inherit;
+        color: inherit;
+        background: #1a1d25;
+        border: 1px solid #2a2f3a;
+        border-radius: 7px;
+        padding: 6px 10px;
+        cursor: pointer;
+      }
+      button:hover:not(:disabled) {
+        border-color: #4f8cff;
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+      button.primary {
+        background: #1d2a45;
+        border-color: #4f8cff;
+      }
+      .row {
+        display: flex;
+        gap: 6px;
+        margin-top: 8px;
+      }
+      .item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 7px 9px;
+        margin-top: 6px;
+        border: 1px solid #2a2f3a;
+        border-radius: 7px;
+      }
+      .item .title {
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .item .user {
+        color: #8b93a7;
+        font-size: 11px;
+      }
+      .hidden {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>KPVault 填充</h1>
+
+    <div id="status" class="muted">正在连接…</div>
+    <div id="error" class="err"></div>
+
+    <div id="pair" class="hidden">
+      <p class="muted">首次使用：把 KPVault「设置 → 浏览器填充」里的令牌粘贴到这里。</p>
+      <input id="token" placeholder="配对令牌" />
+      <div class="row">
+        <button class="primary" id="saveToken">保存并连接</button>
+      </div>
+      <p class="muted">端口：<input id="port" style="width: 80px" value="47823" /></p>
+    </div>
+
+    <div id="main" class="hidden">
+      <div id="matches"></div>
+      <div class="row">
+        <button id="refresh">刷新</button>
+        <button id="save">保存当前登录</button>
+      </div>
+      <p class="muted" id="hint">
+        填密码时 KPVault 会弹窗让你确认一次——这是故意的，本机任何程序都能访问这个端口，
+        只有你点过的那一次才会把明文发出来。
+      </p>
+    </div>
+
+    <script src="popup.js"></script>
+  </body>
+</html>
