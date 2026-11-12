@@ -13,6 +13,7 @@ export interface AppConfig {
   shortcuts: { globalToggle: boolean; accelerator: string }
   /**
    * 浏览器填充桥（v1.13：本地 HTTP + 令牌）。
+   * 默认开启：仅监听 127.0.0.1 + 扩展 Origin 校验 + 令牌，不开则扩展永远连不上。
    * token 用 safeStorage 加密后存这里（base64）；平台不支持加密时退化为明文并标记。
    */
   browser: { enabled: boolean; tokenEnc: string | null; tokenPlain: boolean; port: number }
@@ -26,7 +27,7 @@ const DEFAULTS: AppConfig = {
   update: { enabled: false, baseUrl: '', channel: 'latest', checkIntervalMs: 86_400_000 },
   window: { closeToTray: true },
   shortcuts: { globalToggle: false, accelerator: 'CommandOrControl+Shift+Space' },
-  browser: { enabled: false, tokenEnc: null, tokenPlain: false, port: 47823 },
+  browser: { enabled: true, tokenEnc: null, tokenPlain: false, port: 47823 },
 }
 
 /**
