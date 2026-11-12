@@ -27,7 +27,13 @@ const settings = useSettingsStore()
       选择位置
     </button>
     <button :disabled="ui.busy || !session.unlocked" @click="backup.openPanel">备份</button>
-    <button :disabled="ui.busy" @click="settings.openPanel">设置</button>
+    <button
+      :disabled="ui.busy || !session.unlocked"
+      :title="session.unlocked ? '设置' : '请先解锁数据库'"
+      @click="settings.openPanel"
+    >
+      设置
+    </button>
     <button
       class="version-btn"
       :class="{ available: settings.update.status === 'available' }"
