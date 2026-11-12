@@ -157,7 +157,11 @@ export function registerIpc(ctx: IpcContext): void {
     ctx.writeState.active = true
     try {
       const r = await runWriteInner(secret, action)
-      if (r.ok) ctx.sync?.markSelfWrite()
+      if (r.ok) {
+        ctx.sync?.markSelfWrite()
+        // 推给渲染进程：浏览器扩展/托盘等"本窗口之外"的写入，界面不会自动知道
+        ctx.getWebContents()?.send(CH.pushEntries, r.entries)
+      }
       return r
     } finally {
       ctx.writeState.active = false
@@ -526,6 +530,16 @@ export function registerIpc(ctx: IpcContext): void {
     return r
   })
 
+  // ---------- 通用 ----------
+
+  ipcMain.handle(CH.appCopyText, async (_e, text: string) => {
+    if (typeof text !== 'string' || text.length === 0 || text.length > 4096) {
+      return { ok: false, message: '文本为空或过长' }
+    }
+    await clipboard.writeText(text) // Electron 45 起是 Promise API
+    return { ok: true }
+  })
+
   // ---------- 设置 ----------
 
   const readSettings = (): AppSettings => {
@@ -579,40 +593,81 @@ export function registerIpc(ctx: IpcContext): void {
 
   let bridge: BridgeHandle | null = null
 
-  /** 取或生成配对令牌：优先 safeStorage 加密存放 */
-  const browserToken = (): { token: string; plain: boolean } => {
+  /**
+   * 取或生成配对令牌。
+   *
+   * 关键：**解密失败时绝不静默重新生成** —— 那会让用户已经配对好的扩展突然失效，
+   * 而且每次重启都换一次，表现为"令牌不匹配但不知道去哪改"。改为返回空串 + 明确提示，
+   * 由用户主动点「更换」。
+   */
+  /**
+   * safeStorage 在 Electron 45 起全部改成异步 API，同步版已标废弃（会打警告）。
+   * 注意 `decryptStringAsync` 返回的是 `{ shouldReEncrypt, result }` 对象，
+   * 不是字符串 —— 直接 await 会得到对象，后续 `token.trim()` 立刻抛错（已踩过）。
+   */
+  const canEncrypt = async (): Promise<boolean> => {
+    const ss = safeStorage as unknown as { isAsyncEncryptionAvailable?: () => Promise<boolean> }
+    try {
+      if (typeof ss.isAsyncEncryptionAvailable === 'function') return await ss.isAsyncEncryptionAvailable()
+      return safeStorage.isEncryptionAvailable()
+    } catch {
+      return false
+    }
+  }
+
+  const encryptToken = async (plainText: string): Promise<{ tokenEnc: string; tokenPlain: boolean }> => {
+    const ss = safeStorage as unknown as { encryptStringAsync?: (s: string) => Promise<Buffer> }
+    if (!(await canEncrypt())) return { tokenEnc: plainText, tokenPlain: true }
+    try {
+      if (typeof ss.encryptStringAsync === 'function') {
+        return { tokenEnc: (await ss.encryptStringAsync(plainText)).toString('base64'), tokenPlain: false }
+      }
+      return { tokenEnc: safeStorage.encryptString(plainText).toString('base64'), tokenPlain: false }
+    } catch {
+      return { tokenEnc: plainText, tokenPlain: true }
+    }
+  }
+
+  const decryptToken = async (enc: string): Promise<string> => {
+    const ss = safeStorage as unknown as {
+      decryptStringAsync?: (b: Buffer) => Promise<{ shouldReEncrypt?: boolean; result: string }>
+    }
+    if (typeof ss.decryptStringAsync === 'function') {
+      const r = await ss.decryptStringAsync(Buffer.from(enc, 'base64'))
+      return r.result
+    }
+    return safeStorage.decryptString(Buffer.from(enc, 'base64'))
+  }
+
+  const browserToken = async (): Promise<{ token: string; plain: boolean; error?: string }> => {
     const cfg = ctx.config.get().browser
     if (cfg.tokenEnc) {
       if (cfg.tokenPlain) return { token: cfg.tokenEnc, plain: true }
-      try {
-        if (safeStorage.isEncryptionAvailable()) {
-          return { token: safeStorage.decryptString(Buffer.from(cfg.tokenEnc, 'base64')), plain: false }
+      if (await canEncrypt()) {
+        try {
+          return { token: await decryptToken(cfg.tokenEnc), plain: false }
+        } catch {
+          return { token: '', plain: false, error: '已保存的令牌无法解密，请点「更换」重新生成' }
         }
-      } catch {
-        /* 解密失败 → 走重新生成 */
       }
+      return { token: '', plain: false, error: '当前系统无法解密令牌，请点「更换」重新生成' }
     }
     const fresh = makeToken()
-    if (safeStorage.isEncryptionAvailable()) {
-      ctx.config.patch({
-        browser: { ...cfg, tokenEnc: safeStorage.encryptString(fresh).toString('base64'), tokenPlain: false },
-      })
-      return { token: fresh, plain: false }
-    }
-    // 平台无 keyring：退化为明文，并在 UI 标注
-    ctx.config.patch({ browser: { ...cfg, tokenEnc: fresh, tokenPlain: true } })
-    return { token: fresh, plain: true }
+    const stored = await encryptToken(fresh)
+    ctx.config.patch({ browser: { ...cfg, ...stored } })
+    return { token: fresh, plain: stored.tokenPlain }
   }
 
-  const bridgeSnapshot = (over: Partial<BrowserBridgeState> = {}): BrowserBridgeState => {
+  const bridgeSnapshot = async (over: Partial<BrowserBridgeState> = {}): Promise<BrowserBridgeState> => {
     const cfg = ctx.config.get().browser
-    const { token, plain } = browserToken()
+    const { token, plain, error } = await browserToken()
     return {
       enabled: cfg.enabled,
       port: bridge?.port ?? 0,
       token,
       tokenPlain: plain,
       running: Boolean(bridge),
+      ...(error ? { message: error } : {}),
       ...over,
     }
   }
@@ -694,9 +749,15 @@ export function registerIpc(ctx: IpcContext): void {
         await bridge.close()
         bridge = null
       }
-      return bridgeSnapshot({ enabled: false, running: false, port: 0 })
+      return await bridgeSnapshot({ enabled: false, running: false, port: 0 })
     }
-    if (bridge) return bridgeSnapshot()
+    if (bridge) return await bridgeSnapshot()
+
+    // 令牌是桥唯一接受的值，必须与设置页展示的完全一致（之前桥自己 makeToken 导致永远 401）
+    const { token, error } = await browserToken()
+    if (!token) {
+      return await bridgeSnapshot({ enabled: true, running: false, port: 0, message: error ?? '配对令牌为空' })
+    }
 
     try {
       bridge = await startBridge(
@@ -709,15 +770,18 @@ export function registerIpc(ctx: IpcContext): void {
           saveLogin: saveForBrowser,
           confirm: confirmForBrowser,
         },
-        cfg.port,
+        { token, preferredPort: cfg.port },
       )
       if (bridge.port !== cfg.port) {
         ctx.config.patch({ browser: { ...cfg, port: bridge.port } })
       }
-      return bridgeSnapshot()
+      // 只打印端口与令牌长度，绝不打印令牌本身
+      console.log('[browser] 本地桥已启动 port=%d token长度=%d', bridge.port, bridge.token.length)
+      return await bridgeSnapshot()
     } catch (err) {
+      console.warn('[browser] 本地桥启动失败：%s', err instanceof Error ? err.message : String(err))
       bridge = null
-      return bridgeSnapshot({
+      return await bridgeSnapshot({
         enabled: true,
         running: false,
         port: 0,
@@ -726,7 +790,7 @@ export function registerIpc(ctx: IpcContext): void {
     }
   }
 
-  ipcMain.handle(CH.browserState, (): BrowserBridgeState => bridgeSnapshot())
+  ipcMain.handle(CH.browserState, (): Promise<BrowserBridgeState> => bridgeSnapshot())
 
   ipcMain.handle(CH.browserSetEnabled, async (_e, enabled: boolean): Promise<BrowserBridgeState> => {
     const cfg = ctx.config.get().browser
@@ -734,18 +798,18 @@ export function registerIpc(ctx: IpcContext): void {
     return ensureBridge()
   })
 
-  ipcMain.handle(CH.browserRegenerateToken, (): BrowserBridgeState => {
+  ipcMain.handle(CH.browserRegenerateToken, async (): Promise<BrowserBridgeState> => {
     const cfg = ctx.config.get().browser
-    const plain = !safeStorage.isEncryptionAvailable()
     const fresh = makeToken()
-    ctx.config.patch({
-      browser: {
-        ...cfg,
-        tokenEnc: plain ? fresh : safeStorage.encryptString(fresh).toString('base64'),
-        tokenPlain: plain,
-      },
-    })
-    return bridgeSnapshot({ message: '令牌已更换，需要到扩展里重新配对' })
+    const stored = await encryptToken(fresh)
+    ctx.config.patch({ browser: { ...cfg, ...stored } })
+    // 换令牌后桥必须用新令牌重启，否则"换了令牌但旧令牌仍有效"
+    if (bridge) {
+      await bridge.close()
+      bridge = null
+    }
+    const state = await ensureBridge()
+    return { ...state, message: '令牌已更换，需要到扩展里重新配对' }
   })
 
   ipcMain.handle(CH.browserOpenExtFolder, async () => {

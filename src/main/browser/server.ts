@@ -27,7 +27,8 @@ export interface BrowserBridgeDeps {
   /** 保存登录：由调用方负责确认 */
   saveLogin: (input: { url: string; username: string; password: string; title?: string }) => Promise<string>
   /** 请求用户确认（返回 false 表示拒绝） */
-  confirm: (req: { kind: 'reveal' | 'save'; title: string; url?: string; username?: string }) => Promise<boolean>
+  /** 只用于 reveal：把明文发给浏览器前必须人工确认（save 不弹，见 save 分支的说明） */
+  confirm: (req: { kind: 'reveal'; title: string; url?: string; username?: string }) => Promise<boolean>
   log?: (msg: string) => void
 }
 
@@ -133,11 +134,25 @@ export function makeToken(): string {
     .join('')
 }
 
+export interface StartBridgeOptions {
+  /**
+   * 配对令牌。**必须由调用方传入并持久化**。
+   *
+   * 这里原本是桥自己 `makeToken()` 生成 —— 结果是"设置页显示的令牌"与"桥实际接受的令牌"
+   * 完全是两个值，用户无论怎么复制都必然 401（已踩过）。令牌的唯一来源只能是配置。
+   */
+  token: string
+  /** 从 47823 开始尝试，被占用则顺延 */
+  preferredPort?: number
+}
+
 /**
  * 启动桥。端口从 47823 起尝试最多 10 个（被占用时顺延），实际端口通过返回值交给 UI 展示。
  */
-export async function startBridge(deps: BrowserBridgeDeps, preferredPort = DEFAULT_BRIDGE_PORT): Promise<BridgeHandle> {
-  const token = makeToken()
+export async function startBridge(deps: BrowserBridgeDeps, opts: StartBridgeOptions): Promise<BridgeHandle> {
+  const token = (opts.token ?? '').trim()
+  if (!token) throw new Error('配对令牌为空，无法启动本地桥（请在设置页点「更换」生成）')
+  const preferredPort = opts.preferredPort ?? DEFAULT_BRIDGE_PORT
   const log = deps.log ?? ((m: string) => console.warn('[browser]', m))
 
   const handler = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
@@ -239,10 +254,11 @@ export async function startBridge(deps: BrowserBridgeDeps, preferredPort = DEFAU
         const password = String(body.password ?? '')
         if (!password) return { ok: false, code: 'BAD_BODY', message: '密码为空' }
 
+        // `save` 不再弹确认框：这是用户在扩展弹窗里**主动点「保存当前登录」**触发的，
+        // 再问一次只是重复确认。它也不泄露信息（密码是用户自己填进去的），
+        // 且写入仍走写闸门 + 写前备份，可回滚。
+        // 对比 `reveal`：那是把明文发给浏览器，必须人工点一次。
         const host = hostOf(url)
-        const allowed = await deps.confirm({ kind: 'save', title: host || url, url, username })
-        if (!allowed) return { ok: false, code: 'DENIED', message: '用户拒绝了本次保存' }
-
         const path = await deps.saveLogin({
           url,
           username,

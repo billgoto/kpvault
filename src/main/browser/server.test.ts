@@ -3,6 +3,8 @@ import { generatePassword, hostOf, matchEntries, startBridge, type BridgeHandle 
 import type { EntrySummary } from '../../shared/types'
 
 const EXT_ORIGIN = 'chrome-extension://hcddmabpjgkbegdkmhafeimkflocedhd'
+/** 固定测试令牌：用来证明"桥接受的是调用方传入的令牌"，而不是自己另生成一个 */
+const TEST_TOKEN = 'a'.repeat(64)
 
 function entries(): EntrySummary[] {
   return [
@@ -71,7 +73,7 @@ describe('本地桥（鉴权与协议）', () => {
         },
         log: () => {},
       },
-      0, // 让系统分配端口，避免与真实应用抢占
+      { token: TEST_TOKEN, preferredPort: 0 }, // 端口 0 = 系统分配，避免与真实应用抢占
     )
     return `http://127.0.0.1:${handle.port}/rpc`
   }
@@ -108,9 +110,14 @@ describe('本地桥（鉴权与协议）', () => {
     expect(res.status).toBe(401)
   })
 
+  it('桥使用的是调用方传入的令牌（回归：曾自己 makeToken 导致设置页令牌永远不匹配）', async () => {
+    await boot()
+    expect(handle!.token).toBe(TEST_TOKEN)
+  })
+
   it('扩展 Origin + 正确令牌 → hello/ping 正常', async () => {
     const url = await boot()
-    const token = handle!.token
+    const token = TEST_TOKEN
     const hello = await call(url, { type: 'hello' }, { origin: EXT_ORIGIN, token })
     expect(hello.status).toBe(200)
     const body = (await hello.json()) as { ok: boolean; app: string; locked: boolean }
@@ -124,7 +131,7 @@ describe('本地桥（鉴权与协议）', () => {
     const res = await call(
       url,
       { type: 'query', url: 'https://github.com/session' },
-      { origin: EXT_ORIGIN, token: handle!.token },
+      { origin: EXT_ORIGIN, token: TEST_TOKEN },
     )
     const body = (await res.json()) as { ok: boolean; items: Array<Record<string, unknown>> }
     expect(body.ok).toBe(true)
@@ -138,7 +145,7 @@ describe('本地桥（鉴权与协议）', () => {
     const res = await call(
       url,
       { type: 'reveal', path: 'work/github', url: 'https://github.com' },
-      { origin: EXT_ORIGIN, token: handle!.token },
+      { origin: EXT_ORIGIN, token: TEST_TOKEN },
     )
     const body = (await res.json()) as { ok: boolean; code: string; password?: string }
     expect(body.ok).toBe(false)
@@ -152,7 +159,7 @@ describe('本地桥（鉴权与协议）', () => {
     const res = await call(
       url,
       { type: 'reveal', path: 'work/github', url: 'https://github.com' },
-      { origin: EXT_ORIGIN, token: handle!.token },
+      { origin: EXT_ORIGIN, token: TEST_TOKEN },
     )
     const body = (await res.json()) as { ok: boolean; password: string; username: string }
     expect(body.ok).toBe(true)
@@ -166,7 +173,7 @@ describe('本地桥（鉴权与协议）', () => {
     const res = await call(
       url,
       { type: 'query', url: 'https://github.com' },
-      { origin: EXT_ORIGIN, token: handle!.token },
+      { origin: EXT_ORIGIN, token: TEST_TOKEN },
     )
     const body = (await res.json()) as { ok: boolean; code: string }
     expect(body.ok).toBe(false)
@@ -174,21 +181,33 @@ describe('本地桥（鉴权与协议）', () => {
     expect(lastConfirm).toBeNull()
   })
 
-  it('save 也要确认；拒绝则不写入', async () => {
-    const url = await boot(false)
+  it('save 不弹确认（用户在扩展里主动点的），直接写入', async () => {
+    const url = await boot(false) // 即使 confirm 一律拒绝，也不应影响 save
     const res = await call(
       url,
       { type: 'save', url: 'https://x.com', username: 'u', password: 'p' },
-      { origin: EXT_ORIGIN, token: handle!.token },
+      { origin: EXT_ORIGIN, token: TEST_TOKEN },
+    )
+    const body = (await res.json()) as { ok: boolean; path: string }
+    expect(body.ok).toBe(true)
+    expect(lastConfirm).toBeNull()
+  })
+
+  it('save 密码为空时拒绝', async () => {
+    const url = await boot()
+    const res = await call(
+      url,
+      { type: 'save', url: 'https://x.com', username: 'u', password: '' },
+      { origin: EXT_ORIGIN, token: TEST_TOKEN },
     )
     const body = (await res.json()) as { ok: boolean; code: string }
-    expect(body.code).toBe('DENIED')
-    expect(lastConfirm?.kind).toBe('save')
+    expect(body.ok).toBe(false)
+    expect(body.code).toBe('BAD_BODY')
   })
 
   it('未知 type → BAD_TYPE，不崩', async () => {
     const url = await boot()
-    const res = await call(url, { type: 'rm -rf' }, { origin: EXT_ORIGIN, token: handle!.token })
+    const res = await call(url, { type: 'rm -rf' }, { origin: EXT_ORIGIN, token: TEST_TOKEN })
     const body = (await res.json()) as { ok: boolean; code: string }
     expect(body.ok).toBe(false)
     expect(body.code).toBe('BAD_TYPE')
@@ -196,7 +215,7 @@ describe('本地桥（鉴权与协议）', () => {
 
   it('generate 限制长度在 8..64', async () => {
     const url = await boot()
-    const res = await call(url, { type: 'generate', length: 999 }, { origin: EXT_ORIGIN, token: handle!.token })
+    const res = await call(url, { type: 'generate', length: 999 }, { origin: EXT_ORIGIN, token: TEST_TOKEN })
     const body = (await res.json()) as { ok: boolean; password: string }
     expect(body.ok).toBe(true)
     expect(body.password.length).toBe(64)

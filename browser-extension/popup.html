@@ -99,12 +99,17 @@
     <div id="error" class="err"></div>
 
     <div id="pair" class="hidden">
-      <p class="muted">首次使用：把 KPVault「设置 → 浏览器填充」里的令牌粘贴到这里。</p>
-      <input id="token" placeholder="配对令牌" />
+      <p class="muted" id="pairHint">
+        把 KPVault「设置 → 浏览器填充」里的令牌粘贴到这里（64 个字符，无空格）。
+      </p>
+      <input id="token" placeholder="配对令牌（64 个字符）" spellcheck="false" />
       <div class="row">
         <button class="primary" id="saveToken">保存并连接</button>
+        <button id="cancelPair" class="hidden">返回</button>
       </div>
-      <p class="muted">端口：<input id="port" style="width: 80px" value="47823" /></p>
+      <p class="muted">
+        端口 <input id="port" style="width: 80px" value="47823" />
+      </p>
     </div>
 
     <div id="main" class="hidden">
@@ -112,6 +117,7 @@
       <div class="row">
         <button id="refresh">刷新</button>
         <button id="save">保存当前登录</button>
+        <button id="repair">重新配对</button>
       </div>
       <p class="muted" id="hint">
         填密码时 KPVault 会弹窗让你确认一次——这是故意的，本机任何程序都能访问这个端口，

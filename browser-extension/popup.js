@@ -30,6 +30,25 @@ function showError(msg) {
   $('error').textContent = msg || ''
 }
 
+/** 切到配对界面；`fromMain` 为真时显示「返回」，并预填当前令牌方便核对 */
+function showPair(message, fromMain) {
+  $('main').classList.add('hidden')
+  $('pair').classList.remove('hidden')
+  $('cancelPair').classList.toggle('hidden', !fromMain)
+  if (message) {
+    $('pairHint').textContent = message
+    $('pairHint').className = 'err'
+  }
+  void chrome.storage.local.get({ token: '' }).then((s) => {
+    if (s.token && !$('token').value) $('token').value = s.token
+  })
+}
+
+function showMain() {
+  $('pair').classList.add('hidden')
+  $('main').classList.remove('hidden')
+}
+
 function renderStatus(state) {
   if (!state || state.ok === false) {
     $('status').textContent = '未连接'
@@ -102,6 +121,11 @@ async function refresh() {
     return
   }
   const hello = await rpc('hello')
+  if (!hello?.ok && (hello?.code === 'BAD_TOKEN' || hello?.code === 'NO_TOKEN')) {
+    // 令牌失效 → 立刻给出重新输入的入口，而不是停在"未连接"
+    showPair(hello.message || '令牌不匹配，请重新粘贴')
+    return
+  }
   renderStatus(hello)
   if (!hello?.ok) return
 
@@ -123,21 +147,46 @@ async function init() {
     return
   }
 
-  $('main').classList.remove('hidden')
+  showMain()
   await refresh()
 }
 
 $('saveToken').addEventListener('click', async () => {
-  const token = $('token').value.trim()
+  // 去掉所有空白：从终端/文档复制时常带入换行
+  const token = $('token').value.replace(/\s+/g, '')
   const port = Number($('port').value.trim()) || 47823
   if (!token) {
     showError('请粘贴令牌')
     return
   }
+  if (token.length !== 64) {
+    showError(`令牌应是 64 个字符，当前 ${token.length} 个——可能没复制完整`)
+    return
+  }
   await chrome.storage.local.set({ token, port })
-  $('pair').classList.add('hidden')
-  $('main').classList.remove('hidden')
-  await refresh()
+
+  const hello = await rpc('hello')
+  if (hello?.ok) {
+    showMain()
+    await refresh()
+  } else if (hello?.code === 'OFFLINE') {
+    // 应用没开：令牌先存下，等应用启动后再连
+    showMain()
+    renderStatus(hello)
+    showError(hello.message || '')
+  } else {
+    showPair(`配对失败：${hello?.message || '令牌不匹配'}`, true)
+  }
+})
+
+$('repair').addEventListener('click', () => {
+  $('token').value = ''
+  showPair('重新粘贴令牌。可在 KPVault「设置 → 浏览器填充」里点「复制」。', true)
+})
+
+$('cancelPair').addEventListener('click', () => {
+  showMain()
+  void refresh()
 })
 
 $('refresh').addEventListener('click', () => void refresh())

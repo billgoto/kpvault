@@ -62,6 +62,8 @@ export interface VaultApi {
     regenerateBrowserToken(): Promise<BrowserBridgeState>
     /** 在文件管理器中打开扩展目录 */
     openExtensionFolder(): Promise<{ ok: boolean }>
+    /** 复制文本到剪贴板（主进程实现，避免渲染层权限差异） */
+    copyText(text: string): Promise<{ ok: boolean; message?: string }>
     /** 读取设置 */
     getSettings(): Promise<AppSettings>
     /** 修改设置（改动立即生效） */
@@ -91,5 +93,7 @@ export interface VaultApi {
     renameGroup(req: RenameGroupRequest): Promise<WriteResult>
     /** 订阅长任务进度；返回取消订阅函数 */
     onProgress(cb: (e: ProgressEvent) => void): () => void
+    /** 订阅"索引已变"（浏览器保存、托盘操作等本窗口之外的写入） */
+    onEntries(cb: (entries: EntrySummary[]) => void): () => void
   }
 }

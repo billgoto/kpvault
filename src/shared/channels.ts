@@ -48,6 +48,7 @@ export const CH = {
   browserRegenerateToken: 'browser:regenerateToken',
   browserOpenExtFolder: 'browser:openExtFolder',
 
+  appCopyText: 'app:copyText',
   settingsGet: 'settings:get',
   settingsPatch: 'settings:patch',
 
@@ -55,6 +56,8 @@ export const CH = {
   pushLocked: 'vault:locked',
   /** 主进程 → 渲染进程：长任务进度（如重命名分组逐条搬运） */
   pushProgress: 'vault:progress',
+  /** 主进程 → 渲染进程：索引已变（浏览器保存、托盘操作等非本窗口发起的写入） */
+  pushEntries: 'vault:entriesChanged',
   /** 主进程 → 渲染进程：外部变更 / 冲突副本状态 */
   pushSyncState: 'sync:stateChanged',
   /** 主进程 → 渲染进程：更新检查状态变化 */

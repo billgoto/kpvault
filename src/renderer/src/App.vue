@@ -148,6 +148,7 @@ let unsubscribe: (() => void) | null = null
 let unsubscribeProgress: (() => void) | null = null
 let unsubscribeSync: (() => void) | null = null
 let unsubscribeUpdate: (() => void) | null = null
+let unsubscribeEntries: (() => void) | null = null
 let toastTimer: number | null = null
 /** 条目读取的请求序号，防止快速点击时旧结果覆盖新结果 */
 let selectToken = 0
@@ -619,12 +620,8 @@ async function regenBrowserToken(): Promise<void> {
 async function copyBrowserToken(): Promise<void> {
   const token = browser.value?.token
   if (!token) return
-  try {
-    await navigator.clipboard.writeText(token)
-    flash('令牌已复制')
-  } catch {
-    flash('复制失败，请手动选中令牌文本')
-  }
+  const r = await window.api.vault.copyText(token)
+  flash(r.ok ? '令牌已复制（共 64 个字符）' : (r.message ?? '复制失败'))
 }
 
 function openExtensionFolder(): void {
@@ -1059,6 +1056,11 @@ onMounted(async () => {
   unsubscribeUpdate = window.api.vault.onUpdateState((s) => {
     update.value = s
   })
+  // 浏览器扩展保存的条目由主进程写入，界面必须靠推送才知道
+  unsubscribeEntries = window.api.vault.onEntries((list) => {
+    // 静默更新：新条目会直接出现在列表里。不 flash，否则自己刚写的操作会连提示两条
+    entries.value = list
+  })
   await refreshSyncState()
   await refreshUpdateState()
   window.addEventListener('keydown', onKeydown)
@@ -1069,6 +1071,7 @@ onUnmounted(() => {
   unsubscribeProgress?.()
   unsubscribeSync?.()
   unsubscribeUpdate?.()
+  unsubscribeEntries?.()
   window.removeEventListener('keydown', onKeydown)
   if (toastTimer) window.clearTimeout(toastTimer)
 })

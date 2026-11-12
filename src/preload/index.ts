@@ -56,6 +56,11 @@ const api: VaultApi = {
     moveEntry: (req: MoveRequest): Promise<WriteResult> => call(CH.vaultMoveEntry, req),
     search: (term: string): Promise<SearchResult> => call(CH.vaultSearch, term),
     renameGroup: (req: RenameGroupRequest): Promise<WriteResult> => call(CH.vaultRenameGroup, req),
+    onEntries: (cb: (entries: EntrySummary[]) => void): (() => void) => {
+      const handler = (_ev: unknown, payload: EntrySummary[]): void => cb(payload)
+      ipcRenderer.on(CH.pushEntries, handler)
+      return () => ipcRenderer.removeListener(CH.pushEntries, handler)
+    },
     onProgress: (cb: (e: ProgressEvent) => void): (() => void) => {
       const handler = (_ev: unknown, payload: ProgressEvent): void => cb(payload)
       ipcRenderer.on(CH.pushProgress, handler)
@@ -81,6 +86,8 @@ const api: VaultApi = {
       call(CH.browserSetEnabled, Boolean(enabled)),
     regenerateBrowserToken: (): Promise<BrowserBridgeState> => call(CH.browserRegenerateToken),
     openExtensionFolder: (): Promise<{ ok: boolean }> => call(CH.browserOpenExtFolder),
+    copyText: (text: string): Promise<{ ok: boolean; message?: string }> =>
+      call(CH.appCopyText, text),
     getSettings: (): Promise<AppSettings> => call(CH.settingsGet),
     patchSettings: (patch: SettingsPatch): Promise<AppSettings> => call(CH.settingsPatch, patch),
     onUpdateState: (cb: (s: UpdateState) => void): (() => void) => {
