@@ -70,8 +70,11 @@ export interface VaultApi {
     patchSettings(patch: SettingsPatch): Promise<AppSettings>
     /** 当前指向哪个库文件（未配置时为 null） */
     target(): Promise<VaultTarget>
-    /** 新建库：弹"另存为"，返回选择的路径（已存在则拒绝） */
-    pickNewPath(): Promise<{ ok: true; path: string } | { ok: false; reason: string }>
+    /**
+     * 新建库路径：useDefault=true 直接返回默认路径（安装目录/data/kpvault.kdbx）并建好目录；
+     * 否则弹"另存为"（默认定位到同一路径）。已存在一律拒绝，绝不覆盖。
+     */
+    pickNewPath(useDefault?: boolean): Promise<{ ok: true; path: string } | { ok: false; reason: string }>
     /** 打开已有库：弹"打开文件"，选中即写配置 */
     pickExisting(): Promise<{ ok: true; path: string } | { ok: false; reason: string }>
     create(req: CreateRequest): Promise<UnlockResult>

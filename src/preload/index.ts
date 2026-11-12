@@ -39,8 +39,8 @@ const api: VaultApi = {
     state: (): Promise<SessionState> => call(CH.vaultSession),
     list: (): Promise<{ ok: boolean; entries?: EntrySummary[]; code?: string }> => call(CH.vaultList),
     target: (): Promise<VaultTarget> => call(CH.vaultTarget),
-    pickNewPath: (): Promise<{ ok: true; path: string } | { ok: false; reason: string }> =>
-      call(CH.vaultPickNewPath),
+    pickNewPath: (useDefault?: boolean): Promise<{ ok: true; path: string } | { ok: false; reason: string }> =>
+      call(CH.vaultPickNewPath, useDefault),
     pickExisting: (): Promise<{ ok: true; path: string } | { ok: false; reason: string }> =>
       call(CH.vaultPickExisting),
     create: (req: CreateRequest): Promise<UnlockResult> => call(CH.vaultCreate, req),

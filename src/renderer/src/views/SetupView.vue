@@ -27,15 +27,17 @@ const session = useSessionStore()
   <section v-else-if="!session.unlocked && !session.target.exists && !session.createPath" class="panel">
     <h2>还没有数据库</h2>
     <p class="muted">
-      数据库是一个加密的 <code>.kdbx</code> 文件。第一次用需要先创建一个（或打开已有的）。
+      数据库是一个加密的 <code>.kdbx</code> 文件。点「创建数据库」会直接建在安装目录的
+      <code>data/</code> 下，文件名为 <code>kpvault.kdbx</code>；也可以自己指定位置或打开已有的库。
     </p>
     <div class="row wrap">
       <button class="primary" :disabled="ui.busy" @click="session.startCreate">创建数据库</button>
+      <button :disabled="ui.busy" @click="session.chooseCreatePath">自定义位置…</button>
       <button :disabled="ui.busy" @click="session.openExisting">打开已有数据库</button>
     </div>
     <p v-if="ui.error" class="err">{{ ui.error }}</p>
     <p class="hint">
-      建议放在已被同步工具接管的目录里（OneDrive / 坚果云同步盘 / Dropbox…）。主密码不会存到任何地方，忘了就打不开。
+      想让多设备同步，用「自定义位置…」把库放进同步盘（OneDrive / 坚果云 / Dropbox…）。主密码不会存到任何地方，忘了就打不开。
     </p>
   </section>
 

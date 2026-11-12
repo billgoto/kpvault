@@ -82,7 +82,25 @@ export const useSessionStore = defineStore('session', () => {
     void window.api.cli.openDownloadPage()
   }
 
+  /** 用默认路径进入建库流程：安装目录/data/kpvault.kdbx，不再弹"另存为" */
   async function startCreate(): Promise<void> {
+    ui.error = ''
+    try {
+      const r = await window.api.vault.pickNewPath(true)
+      if (!r.ok) {
+        ui.error = r.reason
+        return
+      }
+      createPath.value = r.path
+      password.value = ''
+      confirmPassword.value = ''
+    } catch (err) {
+      ui.error = err instanceof Error ? err.message : '准备建库失败'
+    }
+  }
+
+  /** 自定义位置：保留原来的"另存为"，同步盘场景走这里 */
+  async function chooseCreatePath(): Promise<void> {
     ui.error = ''
     try {
       const r = await window.api.vault.pickNewPath()
@@ -212,6 +230,7 @@ export const useSessionStore = defineStore('session', () => {
     pickCliExe,
     openDownload,
     startCreate,
+    chooseCreatePath,
     doCreate,
     openExisting,
     unlock,

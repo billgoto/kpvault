@@ -1,5 +1,5 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, safeStorage, shell, type WebContents } from 'electron'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { dirname, extname, join } from 'node:path'
 import { CH } from '../../shared/channels'
 import type {
@@ -261,16 +261,45 @@ export function registerIpc(ctx: IpcContext): void {
 
   // ---------- 库文件定位 ----------
 
+  /**
+   * 默认库位置：<安装目录>/data/kpvault.kdbx。
+   * 打包后安装目录 = exe 所在目录；开发态用项目根目录，避免落到 node_modules/electron/dist 下。
+   */
+  const defaultVaultPath = (): string =>
+    join(app.isPackaged ? dirname(app.getPath('exe')) : app.getAppPath(), 'data', 'kpvault.kdbx')
+
   handle(CH.vaultTarget, (): VaultTarget => {
     const p = ctx.config.get().vaultPath
     return { path: p, exists: !!p && existsSync(p) }
   })
 
-  handle(CH.vaultPickNewPath, async () => {
+  handle(CH.vaultPickNewPath, async (_e, useDefault?: boolean) => {
+    const defaultPath = defaultVaultPath()
+
+    // 默认路径：跳过"另存为"，直接落到安装目录 data/，并先把目录建好
+    if (useDefault) {
+      const dir = dirname(defaultPath)
+      try {
+        mkdirSync(dir, { recursive: true })
+      } catch {
+        return {
+          ok: false,
+          reason: `无法创建数据目录：${dir}。程序可能装在受保护目录，请以管理员身份运行，或点「自定义位置…」另选路径`,
+        }
+      }
+      if (existsSync(defaultPath)) {
+        return {
+          ok: false,
+          reason: `默认数据库已存在：${defaultPath}。请点「打开已有数据库」选中它，或点「自定义位置…」新建另一个`,
+        }
+      }
+      return { ok: true, path: defaultPath }
+    }
+
     const win = parentWindow()
     const opts: Electron.SaveDialogOptions = {
       title: '新建数据库',
-      defaultPath: join(app.getPath('documents'), 'main.kdbx'),
+      defaultPath,
       filters: KDBX_FILTER,
     }
     const picked = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts)
