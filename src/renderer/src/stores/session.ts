@@ -1,0 +1,222 @@
+import { computed, ref } from 'vue'
+import { defineStore } from 'pinia'
+import { useEntryStore } from './entry'
+import { useUiStore } from './ui'
+import type { BackupCheckState, CliStatus, VaultTarget } from '../../../shared/types'
+
+/**
+ * 会话域：CLI 探测、目标库、建库与解锁。
+ *
+ * 主密码在这里只是**输入框的临时值**：解锁/建库请求发出去后立刻清空，
+ * 不写任何持久化介质，也不交给渲染层的其他部分（§3.2 / §8.3）。
+ */
+export const useSessionStore = defineStore('session', () => {
+  const ui = useUiStore()
+  const entry = useEntryStore()
+
+  const cli = ref<CliStatus>({ ok: false, reason: '正在探测…' })
+  const target = ref<VaultTarget>({ path: null, exists: false })
+  const unlocked = ref(false)
+
+  const password = ref('')
+  const confirmPassword = ref('')
+  /** 非空时表示正在"新建库"，值为已选好的文件路径 */
+  const createPath = ref('')
+  const kdfWarning = ref('')
+  /** 备份抽检发现的问题；非空时在详情区顶部常驻警告 */
+  const backupAlarm = ref<BackupCheckState | null>(null)
+
+  const strength = computed(() => {
+    const n = password.value.length
+    if (!n) return { text: '', level: 'none' as const }
+    if (n < 8) return { text: '太短（建议 ≥ 12 位，或 4 个词的口令）', level: 'bad' as const }
+    if (n < 12) return { text: '偏弱（建议 ≥ 12 位）', level: 'warn' as const }
+    return { text: '长度可以', level: 'good' as const }
+  })
+
+  /** 是否该走「进库」流程（首屏四段 vs 主界面） */
+  const showSetup = computed(() => !cli.value.ok || !unlocked.value)
+
+  async function detect(): Promise<void> {
+    ui.error = ''
+    try {
+      await ui.runAction('detect', '正在检测 keepassxc-cli…', async () => {
+        cli.value = await window.api.cli.detect()
+      })
+    } catch (err) {
+      ui.error = err instanceof Error ? err.message : '检测失败'
+    }
+  }
+
+  async function refreshTarget(): Promise<void> {
+    target.value = await window.api.vault.target()
+  }
+
+  async function pickCliDirectory(): Promise<void> {
+    ui.error = ''
+    try {
+      await ui.runAction('pickCli', '正在校验所选的目录…', async () => {
+        const r = await window.api.cli.pickDirectory()
+        if ('ok' in r && r.ok) cli.value = r
+        else ui.error = 'reason' in r ? String(r.reason) : '选择失败'
+      })
+    } catch (err) {
+      ui.error = err instanceof Error ? err.message : '选择失败'
+    }
+  }
+
+  async function pickCliExe(): Promise<void> {
+    ui.error = ''
+    try {
+      await ui.runAction('pickCli', '正在校验所选的文件…', async () => {
+        const r = await window.api.cli.pickExe()
+        if ('ok' in r && r.ok) cli.value = r
+        else ui.error = 'reason' in r ? String(r.reason) : '选择失败'
+      })
+    } catch (err) {
+      ui.error = err instanceof Error ? err.message : '选择失败'
+    }
+  }
+
+  function openDownload(): void {
+    void window.api.cli.openDownloadPage()
+  }
+
+  async function startCreate(): Promise<void> {
+    ui.error = ''
+    try {
+      const r = await window.api.vault.pickNewPath()
+      if (!r.ok) {
+        if (r.reason !== '已取消') ui.error = r.reason
+        return
+      }
+      createPath.value = r.path
+      password.value = ''
+      confirmPassword.value = ''
+    } catch (err) {
+      ui.error = err instanceof Error ? err.message : '选择路径失败'
+    }
+  }
+
+  async function doCreate(): Promise<void> {
+    if (!createPath.value) return
+    if (password.value.length < 8) {
+      ui.error = '主密码至少 8 位（建议 ≥ 12 位或 4 个词的口令）'
+      return
+    }
+    if (password.value !== confirmPassword.value) {
+      ui.error = '两次输入不一致'
+      return
+    }
+
+    ui.error = ''
+    kdfWarning.value = ''
+    try {
+      await ui.runAction('create', '正在创建数据库（密钥派生约 1 秒）…', async () => {
+        const r = await window.api.vault.create({ path: createPath.value, password: password.value })
+        password.value = ''
+        confirmPassword.value = ''
+        if (!r.ok) {
+          ui.error = r.message ?? '建库失败'
+          return
+        }
+        entry.setEntries(r.entries ?? [])
+        unlocked.value = true
+        createPath.value = ''
+        await refreshTarget()
+        if (r.kdf?.weak) {
+          kdfWarning.value = `KDF 强度偏低（${r.kdf.raw}）：CLI 只能生成 AES-KDF。需要更强可用 KeePassXC GUI 打开此库，把 KDF 改为 Argon2id（64MB+）。`
+        }
+      })
+    } catch (err) {
+      ui.error = err instanceof Error ? err.message : '建库失败'
+    }
+  }
+
+  async function openExisting(): Promise<void> {
+    ui.error = ''
+    try {
+      const r = await window.api.vault.pickExisting()
+      if (!r.ok) {
+        if (r.reason !== '已取消') ui.error = r.reason
+        return
+      }
+      await refreshTarget()
+      createPath.value = ''
+      password.value = ''
+    } catch (err) {
+      ui.error = err instanceof Error ? err.message : '打开失败'
+    }
+  }
+
+  async function unlock(): Promise<void> {
+    if (!password.value) return
+    ui.error = ''
+    kdfWarning.value = ''
+    try {
+      await ui.runAction('unlock', '正在解锁（解密 + 建立索引）…', async () => {
+        const r = await window.api.vault.unlock(password.value)
+        password.value = '' // 无论成败立刻清掉明文（§8.3）
+        if (!r.ok) {
+          ui.error = r.message ?? '解锁失败'
+          return
+        }
+        entry.setEntries(r.entries ?? [])
+        unlocked.value = true
+        backupAlarm.value = r.backupAlarm ?? null
+        if (r.kdf?.weak) kdfWarning.value = `KDF 强度偏低：${r.kdf.raw}（建议在 KeePassXC GUI 里改为 Argon2id）`
+      })
+    } catch (err) {
+      ui.error = err instanceof Error ? err.message : '解锁失败'
+    }
+  }
+
+  async function lock(): Promise<void> {
+    await window.api.vault.lock()
+  }
+
+  /** 锁定时必须清空内存视图，不能只盖一层遮罩（§3.2 / D5） */
+  function clearLocalView(): void {
+    entry.setEntries([])
+    password.value = ''
+    confirmPassword.value = ''
+    unlocked.value = false
+    kdfWarning.value = ''
+    backupAlarm.value = null
+    ui.error = ''
+    entry.loadingPath = ''
+    entry.resetView()
+  }
+
+  function cancelCreate(): void {
+    createPath.value = ''
+    password.value = ''
+    confirmPassword.value = ''
+    ui.error = ''
+  }
+
+  return {
+    cli,
+    target,
+    unlocked,
+    password,
+    confirmPassword,
+    createPath,
+    kdfWarning,
+    backupAlarm,
+    strength,
+    showSetup,
+    detect,
+    refreshTarget,
+    pickCliDirectory,
+    pickCliExe,
+    openDownload,
+    startCreate,
+    doCreate,
+    openExisting,
+    unlock,
+    lock,
+    clearLocalView,
+    cancelCreate,
+  }
+})

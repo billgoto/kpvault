@@ -90,7 +90,32 @@ function createWindow(): void {
     mainWindow.webContents.on('did-finish-load', () => {
       void mainWindow?.webContents
         .executeJavaScript(
-          `({ url: location.href, mounted: !!document.querySelector('#app')?.children.length, api: typeof window.api, veilLeaked: !!document.querySelector('.veil') })`,
+          // 自检三项：挂载、preload 是否注入、遮罩是否泄漏；
+          // 再探一次结构与样式——拆分组件后最容易坏的是"样式没跟着走"，
+          // 这类问题在截图之外没有别的可观测渠道。
+          `(() => {
+             const cs = (sel, prop) => {
+               const el = document.querySelector(sel)
+               return el ? getComputedStyle(el)[prop] : null
+             }
+             const rules = [...document.styleSheets].reduce((n, s) => {
+               try { return n + s.cssRules.length } catch { return n }
+             }, 0)
+             return {
+               url: location.href,
+               mounted: !!document.querySelector('#app')?.children.length,
+               api: typeof window.api,
+               veilLeaked: !!document.querySelector('.veil'),
+               bar: !!document.querySelector('.bar'),
+               panelTitle: document.querySelector('.panel h2')?.textContent ?? null,
+               sidebar: !!document.querySelector('.sidebar'),
+               detail: !!document.querySelector('.detail'),
+               barPad: cs('.bar', 'padding'),
+               btnRadius: cs('button', 'borderRadius'),
+               spinnerW: cs('.shell', 'display'),
+               cssRules: rules,
+             }
+           })()`,
         )
         .then((info) => console.log('[selfcheck]', JSON.stringify(info)))
         .catch((e) => console.log('[selfcheck] failed', String(e)))
