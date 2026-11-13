@@ -53,6 +53,20 @@
 
 /* ---------- 首屏面板 ---------- */
 
+/* 首屏「从 WebDAV 恢复」：和创建库并列的次要入口，展开后是三个输入框 */
+.dav-restore {
+  margin-top: 12px;
+  padding: 10px;
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dav-restore p {
+  margin: 0;
+}
+
 .panel {
   padding: 28px;
   max-width: 720px;

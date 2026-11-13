@@ -24,6 +24,7 @@ let unsubscribeProgress: (() => void) | null = null
 let unsubscribeSync: (() => void) | null = null
 let unsubscribeUpdate: (() => void) | null = null
 let unsubscribeEntries: (() => void) | null = null
+let unsubscribeWebdav: (() => void) | null = null
 
 onMounted(async () => {
   session.cli = await window.api.cli.status()
@@ -48,6 +49,10 @@ onMounted(async () => {
     // 静默更新：新条目会直接出现在列表里。不 flash，否则自己刚写的操作会连提示两条
     entry.setEntries(list)
   })
+  // WebDAV 同步状态（自动同步发生时设置页要能实时显示结果）
+  unsubscribeWebdav = window.api.vault.onWebdavState((s) => {
+    settings.setDav(s)
+  })
 
   await sync.refresh()
   await settings.refreshUpdateState()
@@ -60,6 +65,7 @@ onUnmounted(() => {
   unsubscribeSync?.()
   unsubscribeUpdate?.()
   unsubscribeEntries?.()
+  unsubscribeWebdav?.()
   ui.disposeToast()
 })
 </script>

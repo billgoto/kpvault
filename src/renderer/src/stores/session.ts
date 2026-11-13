@@ -1,5 +1,6 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
+import { DEFAULT_DAV_URL } from '../../../shared/dav'
 import { useEntryStore } from './entry'
 import { useUiStore } from './ui'
 import type { BackupCheckState, CliStatus, UnlockResult, VaultTarget } from '../../../shared/types'
@@ -82,7 +83,57 @@ export const useSessionStore = defineStore('session', () => {
     void window.api.cli.openDownloadPage()
   }
 
-  /** 用默认路径进入建库流程：安装目录/data/kpvault.kdbx，不再弹"另存为" */
+  // ---- 新设备：从 WebDAV 恢复主库（v1.38）----
+  const davRestoreOpen = ref(false)
+  const davRestoreUrl = ref('')
+  const davRestoreUser = ref('')
+  const davRestorePassword = ref('')
+  const davRestoreError = ref('')
+
+  /** 地址框里按 Tab：空着就直接填坚果云，省得手打（焦点照常往后走） */
+  function fillDefaultDavUrl(): void {
+    if (!davRestoreUrl.value.trim()) davRestoreUrl.value = DEFAULT_DAV_URL
+  }
+
+  /**
+   * 把远端主库拉到固定位置，然后交给首屏的解锁段。
+   *
+   * 这条路径是为了避免"第二台机器自己建库"：两台各建一个库、又用同一个主密码，
+   * 同步时只能靠冲突副本来救。
+   */
+  async function restoreFromWebdav(): Promise<void> {
+    davRestoreError.value = ''
+    const url = davRestoreUrl.value.trim()
+    const user = davRestoreUser.value.trim()
+    const password = davRestorePassword.value
+
+    if (!url || !user || !password) {
+      davRestoreError.value = '地址、用户名、应用密码都要填'
+      return
+    }
+
+    ui.error = ''
+    try {
+      // 下载要走网络 + 可能几十 MB，必须有可见的进度反馈（§10.5.6）
+      await ui.runAction('davRestore', '正在从 WebDAV 下载数据库…', async () => {
+        // 先落配置（后续自动同步要用），再下载
+        await window.api.vault.patchWebdav({ enabled: true, url, username: user, password })
+        const r = await window.api.vault.downloadVaultFromWebdav()
+        if (!r.ok) {
+          davRestoreError.value = r.message || '下载失败'
+          return
+        }
+        davRestorePassword.value = ''
+        davRestoreOpen.value = false
+        await refreshTarget()
+        ui.flash(`已下载 ${Math.round((r.size ?? 0) / 1024)} KB，请输入主密码解锁`)
+      })
+    } catch (err) {
+      davRestoreError.value = err instanceof Error ? err.message : '下载失败'
+    }
+  }
+
+  /** 用默认路径进入建库流程：安装目录/data/main.kdbx，不再弹"另存为" */
   async function startCreate(): Promise<void> {
     ui.error = ''
     try {
@@ -96,23 +147,6 @@ export const useSessionStore = defineStore('session', () => {
       confirmPassword.value = ''
     } catch (err) {
       ui.error = err instanceof Error ? err.message : '准备建库失败'
-    }
-  }
-
-  /** 自定义位置：保留原来的"另存为"，同步盘场景走这里 */
-  async function chooseCreatePath(): Promise<void> {
-    ui.error = ''
-    try {
-      const r = await window.api.vault.pickNewPath()
-      if (!r.ok) {
-        if (r.reason !== '已取消') ui.error = r.reason
-        return
-      }
-      createPath.value = r.path
-      password.value = ''
-      confirmPassword.value = ''
-    } catch (err) {
-      ui.error = err instanceof Error ? err.message : '选择路径失败'
     }
   }
 
@@ -148,22 +182,6 @@ export const useSessionStore = defineStore('session', () => {
       })
     } catch (err) {
       ui.error = err instanceof Error ? err.message : '建库失败'
-    }
-  }
-
-  async function openExisting(): Promise<void> {
-    ui.error = ''
-    try {
-      const r = await window.api.vault.pickExisting()
-      if (!r.ok) {
-        if (r.reason !== '已取消') ui.error = r.reason
-        return
-      }
-      await refreshTarget()
-      createPath.value = ''
-      password.value = ''
-    } catch (err) {
-      ui.error = err instanceof Error ? err.message : '打开失败'
     }
   }
 
@@ -243,13 +261,18 @@ export const useSessionStore = defineStore('session', () => {
     showSetup,
     detect,
     refreshTarget,
+    davRestoreOpen,
+    davRestoreUrl,
+    davRestoreUser,
+    davRestorePassword,
+    davRestoreError,
+    restoreFromWebdav,
+    fillDefaultDavUrl,
     pickCliDirectory,
     pickCliExe,
     openDownload,
     startCreate,
-    chooseCreatePath,
     doCreate,
-    openExisting,
     unlock,
     lock,
     applyExternalUnlock,

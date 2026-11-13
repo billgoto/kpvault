@@ -52,6 +52,77 @@ const st = useSettingsStore()
     </section>
 
     <section class="settings-group">
+      <h3>WebDAV 同步主库</h3>
+      <label class="setting">
+        <span>启用</span>
+        <input type="checkbox" :checked="st.dav?.enabled" @change="st.onDavEnabled" />
+      </label>
+
+      <template v-if="st.dav?.enabled">
+        <label class="setting">
+          <span>服务器地址</span>
+          <input
+            :value="st.dav?.url"
+            placeholder="https://dav.jianguoyun.com/dav（按 Tab 直接填入）"
+            spellcheck="false"
+            @keydown.tab="st.fillDavUrlDefault"
+            @change="st.onDavUrl"
+          />
+        </label>
+        <label class="setting">
+          <span>用户名</span>
+          <input :value="st.dav?.username" autocomplete="off" @change="st.onDavUser" />
+        </label>
+        <label class="setting">
+          <span>密码</span>
+          <input
+            type="password"
+            :placeholder="st.dav?.hasPassword ? '已保存，留空表示不修改' : '应用密码（不是登录密码）'"
+            autocomplete="off"
+            @change="st.onDavPassword"
+          />
+        </label>
+        <label class="setting">
+          <span>远端目录</span>
+          <input :value="st.dav?.remoteDir" placeholder="/kpvault" @change="st.onDavDir" />
+        </label>
+        <label class="setting">
+          <span>写库后自动上传</span>
+          <input type="checkbox" :checked="st.dav?.autoUpload" @change="st.onDavAutoUpload" />
+        </label>
+        <label class="setting">
+          <span>检查远端的间隔</span>
+          <select :value="String((st.dav?.intervalMs ?? 60000) / 1000)" @change="st.onDavInterval">
+            <option value="30">30 秒</option>
+            <option value="60">1 分钟</option>
+            <option value="300">5 分钟</option>
+            <option value="900">15 分钟</option>
+          </select>
+        </label>
+
+        <div class="row">
+          <button :disabled="st.davBusy" @click="st.testDav">测试连接</button>
+          <button class="primary" :disabled="st.davBusy || st.dav?.running" @click="st.syncDav">
+            立即同步
+          </button>
+        </div>
+
+        <p v-if="st.davMessage" class="hint-line">{{ st.davMessage }}</p>
+        <p v-else-if="st.dav?.lastError" class="warn">{{ st.dav.lastError }}</p>
+        <p v-else-if="st.dav?.lastSyncAt" class="hint-line">
+          上次同步：{{ st.dav.lastSyncAt.replace('T', ' ').slice(0, 19) }}
+          {{ st.dav.lastResult ? `（${st.dav.lastResult}）` : '' }}
+        </p>
+        <p v-if="st.dav?.pendingConflictFile" class="warn">
+          两端都改过，远端版本已存为「{{ st.dav.pendingConflictFile.split(/[\\/]/).pop() }}」。
+          到左侧冲突面板合并后，这里才会继续自动同步。
+        </p>
+        <p class="hint-line">
+          同步的是主库本身：写库后自动上传，定时比对远端；两端都改过时不会自动合并，
+          而是把远端存成冲突副本让你处理。密码用系统密钥加密保存。
+        </p>
+      </template>
+
       <h3>浏览器填充</h3>
       <label class="setting">
         <span>启用本地桥</span>
@@ -107,6 +178,9 @@ const st = useSettingsStore()
         <dt>数据库</dt>
         <dd class="mono">{{ st.settings?.vaultPath || '未配置' }}</dd>
       </dl>
+      <p class="hint-line">
+        位置固定（安装目录 <code>data/main.kdbx</code>），不支持更换 —— 避免和网盘同步互相覆盖。
+      </p>
     </section>
   </div>
 </template>

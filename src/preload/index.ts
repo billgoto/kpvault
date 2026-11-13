@@ -5,7 +5,7 @@ import type {
   AppSettings, BackupCheckState, BackupList, BrowserBridgeState, CliStatus, MergeReport, SettingsPatch,
   SyncState, UpdateState, CreateRequest, EntryDetail, EntryPatch, EntrySummary, GroupRequest,
   LockedEvent, MoveRequest, NewEntry, ProgressEvent, RenameGroupRequest, SearchResult, SessionState,
-  UnlockResult, VaultTarget, WriteResult,
+  UnlockResult, VaultTarget, WebDavPatch, WebDavSettings, WriteResult,
 } from '../shared/types'
 
 /**
@@ -88,6 +88,16 @@ const api: VaultApi = {
     openExtensionFolder: (): Promise<{ ok: boolean }> => call(CH.browserOpenExtFolder),
     copyText: (text: string): Promise<{ ok: boolean; message?: string }> =>
       call(CH.appCopyText, text),
+    webdavState: () => call(CH.webdavState),
+    patchWebdav: (patch: WebDavPatch) => call(CH.webdavPatch, patch),
+    testWebdav: () => call(CH.webdavTest),
+    syncWebdavNow: () => call(CH.webdavSyncNow),
+    downloadVaultFromWebdav: () => call(CH.webdavDownloadVault),
+    onWebdavState: (cb: (s: WebDavSettings) => void): (() => void) => {
+      const handler = (_ev: unknown, payload: WebDavSettings): void => cb(payload)
+      ipcRenderer.on(CH.pushWebdavState, handler)
+      return () => ipcRenderer.removeListener(CH.pushWebdavState, handler)
+    },
     getSettings: (): Promise<AppSettings> => call(CH.settingsGet),
     patchSettings: (patch: SettingsPatch): Promise<AppSettings> => call(CH.settingsPatch, patch),
     onUpdateState: (cb: (s: UpdateState) => void): (() => void) => {

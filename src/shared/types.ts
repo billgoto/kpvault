@@ -130,6 +130,8 @@ export interface AppSettings {
   updateBaseUrl: string
   /** 填充前是否在应用内弹确认框（默认 false：直接放行，见 §4.8 v1.22） */
   browserConfirmReveal: boolean
+  /** WebDAV 同步主库（v1.36） */
+  webdav: WebDavSettings
   cliPath: string | null
   vaultPath: string | null
   appVersion: string
@@ -142,6 +144,42 @@ export interface SettingsPatch {
   updateEnabled?: boolean
   updateBaseUrl?: string
   browserConfirmReveal?: boolean
+  webdav?: WebDavPatch
+}
+
+/** WebDAV 同步的可配置项（`password` 只在 patch 里出现，读取时不返回） */
+export interface WebDavPatch {
+  enabled?: boolean
+  url?: string
+  username?: string
+  password?: string
+  remoteDir?: string
+  autoUpload?: boolean
+  intervalMs?: number
+}
+
+/** 一次 WebDAV 同步的结果（渲染层只需 message 与 action） */
+export interface RemoteSyncResult {
+  ok: boolean
+  action: 'created' | 'uploaded' | 'downloaded' | 'noop' | 'conflict' | 'error' | 'blocked' | 'skipped'
+  message: string
+}
+
+/** WebDAV 同步的展示状态 */
+export interface WebDavSettings {  enabled: boolean
+  configured: boolean
+  url: string
+  username: string
+  remoteDir: string
+  autoUpload: boolean
+  intervalMs: number
+  hasPassword: boolean
+  passwordPlain: boolean
+  running: boolean
+  lastResult: string
+  lastError: string
+  lastSyncAt: string
+  pendingConflictFile: string
 }
 
 /** 浏览器填充桥状态 */

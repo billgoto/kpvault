@@ -1,9 +1,12 @@
 import { ref } from 'vue'
 import { defineStore } from 'pinia'
+import { DEFAULT_DAV_URL } from '../../../shared/dav'
 import { useBackupStore } from './backup'
 import { useSyncStore } from './sync'
 import { useUiStore } from './ui'
-import type { AppSettings, BrowserBridgeState, SettingsPatch, UpdateState } from '../../../shared/types'
+import type {
+  AppSettings, BrowserBridgeState, SettingsPatch, UpdateState, WebDavPatch, WebDavSettings,
+} from '../../../shared/types'
 
 /**
  * 设置域：会话/窗口/快捷键/更新源/浏览器配对 + L1 更新检查。
@@ -20,6 +23,102 @@ export const useSettingsStore = defineStore('settings', () => {
   const settings = ref<AppSettings | null>(null)
   const browser = ref<BrowserBridgeState | null>(null)
 
+  // ---- WebDAV 同步主库（v1.36） ----
+  const dav = ref<WebDavSettings | null>(null)
+  const davBusy = ref(false)
+  const davMessage = ref('')
+
+  function setDav(s: WebDavSettings): void {
+    dav.value = s
+  }
+
+  async function loadDav(): Promise<void> {
+    try {
+      const r = await window.api.vault.webdavState()
+      dav.value = r.state
+    } catch {
+      /* 状态读不到不影响其它设置 */
+    }
+  }
+
+  async function patchDav(patch: WebDavPatch): Promise<void> {
+    try {
+      const r = await window.api.vault.patchWebdav(patch)
+      dav.value = r.state
+    } catch (err) {
+      ui.flash(err instanceof Error ? err.message : '保存 WebDAV 配置失败')
+    }
+  }
+
+  async function testDav(): Promise<void> {
+    davBusy.value = true
+    davMessage.value = ''
+    try {
+      const r = await window.api.vault.testWebdav()
+      davMessage.value = r.ok ? '连接成功' : r.message
+    } catch (err) {
+      davMessage.value = err instanceof Error ? err.message : '测试失败'
+    } finally {
+      davBusy.value = false
+    }
+  }
+
+  async function syncDav(): Promise<void> {
+    davBusy.value = true
+    davMessage.value = ''
+    try {
+      const r = await window.api.vault.syncWebdavNow()
+      davMessage.value = r.message
+      await loadDav()
+      // 拉取成功会替换本地库，索引已经由主进程重建并推送，这里不用再动
+    } catch (err) {
+      davMessage.value = err instanceof Error ? err.message : '同步失败'
+    } finally {
+      davBusy.value = false
+    }
+  }
+
+  function onDavEnabled(e: Event): void {
+    void patchDav({ enabled: (e.target as HTMLInputElement).checked })
+  }
+
+  function onDavAutoUpload(e: Event): void {
+    void patchDav({ autoUpload: (e.target as HTMLInputElement).checked })
+  }
+
+  /** 地址框按 Tab：空着就填坚果云（不阻止默认，焦点照常往后走） */
+  function fillDavUrlDefault(): void {
+    if (!dav.value?.url) void patchDav({ url: DEFAULT_DAV_URL })
+  }
+
+  function onDavUrl(e: Event): void {
+    const value = (e.target as HTMLInputElement).value.trim()
+    // Tab 刚填完地址就失焦时，change 可能还带着旧的空值 —— 别把刚填的清掉
+    if (!value && dav.value?.url) return
+    void patchDav({ url: value })
+  }
+
+  function onDavUser(e: Event): void {
+    void patchDav({ username: (e.target as HTMLInputElement).value })
+  }
+
+  function onDavDir(e: Event): void {
+    void patchDav({ remoteDir: (e.target as HTMLInputElement).value })
+  }
+
+  /** 密码输入框：留空不改，提交后立刻清空输入框（明文不在 DOM 里多留） */
+  function onDavPassword(e: Event): void {
+    const el = e.target as HTMLInputElement
+    const value = el.value
+    el.value = ''
+    if (value) void patchDav({ password: value })
+  }
+
+  function onDavInterval(e: Event): void {
+    const sec = Number((e.target as HTMLSelectElement).value)
+    if (Number.isFinite(sec)) void patchDav({ intervalMs: sec * 1000 })
+  }
+
   // ---- 更新（L1） ----
   const update = ref<UpdateState>({ enabled: false, currentVersion: '', status: 'disabled' })
   const updateOpen = ref(false)
@@ -28,6 +127,7 @@ export const useSettingsStore = defineStore('settings', () => {
     try {
       settings.value = await window.api.vault.getSettings()
       browser.value = await window.api.vault.browserState()
+      dav.value = settings.value.webdav
     } catch (err) {
       ui.flash(err instanceof Error ? err.message : '读取设置失败')
     }
@@ -156,6 +256,22 @@ export const useSettingsStore = defineStore('settings', () => {
     onGlobalShortcutChange,
     onUpdateEnabledChange,
     onConfirmRevealChange,
+    dav,
+    davBusy,
+    davMessage,
+    setDav,
+    loadDav,
+    patchDav,
+    testDav,
+    syncDav,
+    onDavEnabled,
+    onDavAutoUpload,
+    fillDavUrlDefault,
+    onDavUrl,
+    onDavUser,
+    onDavDir,
+    onDavPassword,
+    onDavInterval,
     onBrowserToggle,
     regenBrowserToken,
     copyBrowserToken,

@@ -26,6 +26,27 @@ export interface AppConfig {
     port: number
     confirmReveal: boolean
   }
+
+  /**
+   * WebDAV 同步主库（v1.36）。
+   *
+   * 只做三件事：写库后上传、定时比对远端、冲突时把远端存成冲突副本让用户合并。
+   * 密码同样用 safeStorage 加密（base64）；`passwordPlain` 标记降级情况。
+   */
+  webdav: {
+    enabled: boolean
+    /** 服务器根地址，如 https://dav.jianguoyun.com/dav */
+    url: string
+    username: string
+    passwordEnc: string | null
+    passwordPlain: boolean
+    /** 远端目录（相对 url），如 /kpvault */
+    remoteDir: string
+    /** 写库成功后自动上传 */
+    autoUpload: boolean
+    /** 定时检查远端的间隔 */
+    intervalMs: number
+  }
 }
 
 /**
@@ -44,6 +65,16 @@ const DEFAULTS: AppConfig = {
   window: { closeToTray: true },
   shortcuts: { globalToggle: false, accelerator: 'CommandOrControl+Shift+Space' },
   browser: { enabled: true, tokenEnc: null, tokenPlain: false, port: 47823, confirmReveal: false },
+  webdav: {
+    enabled: false,
+    url: '',
+    username: '',
+    passwordEnc: null,
+    passwordPlain: false,
+    remoteDir: '/kpvault',
+    autoUpload: true,
+    intervalMs: 60_000,
+  },
 }
 
 /**

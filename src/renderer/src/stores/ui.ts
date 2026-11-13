@@ -26,6 +26,7 @@ export type ActionKey =
   | 'reload'
   | 'merge'
   | 'update'
+  | 'davRestore'
 
 /**
  * 全局界面反馈：耗时状态、错误行、toast、长任务进度。

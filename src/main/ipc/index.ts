@@ -1,11 +1,11 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, safeStorage, shell, type WebContents } from 'electron'
-import { existsSync, mkdirSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, extname, join } from 'node:path'
 import { CH } from '../../shared/channels'
 import type {
   AppSettings, BrowserBridgeState, CliStatus, CreateRequest, EntrySummary, GroupRequest, MoveRequest,
   NewEntry, EntryPatch, MergeReport, ProgressEvent, RenameGroupRequest, SearchResult, SessionState,
-  SettingsPatch, SyncState, UnlockResult, UpdateState, VaultTarget,
+  SettingsPatch, SyncState, UnlockResult, UpdateState, VaultTarget, WebDavPatch, WebDavSettings,
 } from '../../shared/types'
 import type { ConfigStore } from '../config/store'
 import type { SessionStore } from '../session/store'
@@ -25,6 +25,8 @@ import { checkForUpdate } from '../updater/check'
 import { makeToken, hostOf, startBridge, type BridgeHandle, type IndexPayload } from '../browser/server'
 import { createHash } from 'node:crypto'
 import { runCli } from '../cli/runner'
+import { RemoteSyncer, type RemoteResult } from '../sync/remote'
+import { looksLikeKdbx, remoteVaultPath, WebDavClient } from '../sync/webdav'
 import { ERROR_MESSAGE } from '../cli/errors'
 import type { LockReason } from '../session/store'
 
@@ -67,8 +69,6 @@ export interface IpcContext {
 }
 
 const CLIPBOARD_TTL = 25_000
-
-const KDBX_FILTER = [{ name: 'KeePass 数据库', extensions: ['kdbx'] }]
 
 /**
  * 统一的 handler 注册。
@@ -221,6 +221,11 @@ export function registerIpc(ctx: IpcContext): void {
         ctx.sync?.markSelfWrite()
         // 推给渲染进程：浏览器扩展/托盘等"本窗口之外"的写入，界面不会自动知道
         ctx.getWebContents()?.send(CH.pushEntries, r.entries)
+
+        // 写库成功后把主库推到 WebDAV。**不 await**：网盘慢或挂掉都不能拖住写操作，
+        // 失败只体现在同步状态里，本地写入已经完成且有写前备份。
+        const w = ctx.config.get().webdav
+        if (w.enabled && w.autoUpload) void runDavSync('push')
       }
       return r
     } finally {
@@ -322,68 +327,78 @@ export function registerIpc(ctx: IpcContext): void {
   // ---------- 库文件定位 ----------
 
   /**
-   * 默认库位置：<安装目录>/data/kpvault.kdbx。
+   * 主库位置**固定**为 `<安装目录>/data/main.kdbx`（v1.37）。
+   *
+   * 为什么不再让用户自己选：库要是落在同步盘里，本应用的 WebDAV 同步会和那个同步工具
+   * 各写一份、互相覆盖；而主库是全量密码，一次覆盖就可能丢数据。
+   * 固定一个位置之后，"同步"这件事只有一条链路。
+   *
    * 打包后安装目录 = exe 所在目录；开发态用项目根目录，避免落到 node_modules/electron/dist 下。
    */
-  const defaultVaultPath = (): string =>
-    join(app.isPackaged ? dirname(app.getPath('exe')) : app.getAppPath(), 'data', 'kpvault.kdbx')
+  const fixedVaultPath = (): string =>
+    join(app.isPackaged ? dirname(app.getPath('exe')) : app.getAppPath(), 'data', 'main.kdbx')
+
+  /**
+   * 启动时把配置钉到固定路径。
+   * 老配置指向别处且文件真存在时，**先复制过去再改配置** —— 迁移失败就保持原样，
+   * 宁可这次不生效，也不能让用户以为库丢了。
+   */
+  const ensureVaultPath = (): void => {
+    const fixed = fixedVaultPath()
+    const cur = ctx.config.get().vaultPath
+    if (cur === fixed) return
+
+    try {
+      mkdirSync(dirname(fixed), { recursive: true })
+    } catch (err) {
+      console.warn('[vault] 无法创建数据目录 %s：%s', dirname(fixed), err instanceof Error ? err.message : err)
+      return
+    }
+
+    if (cur && existsSync(cur) && !existsSync(fixed)) {
+      try {
+        copyFileSync(cur, fixed)
+        console.log('[vault] 旧库已迁移到固定位置：%s', fixed)
+      } catch (err) {
+        console.warn('[vault] 迁移旧库失败，保持原配置：%s', err instanceof Error ? err.message : err)
+        return
+      }
+    }
+
+    ctx.config.patch({ vaultPath: fixed })
+    console.log('[vault] 库位置固定为 %s', fixed)
+  }
+
+  ensureVaultPath()
 
   handle(CH.vaultTarget, (): VaultTarget => {
-    const p = ctx.config.get().vaultPath
-    return { path: p, exists: !!p && existsSync(p) }
+    const p = fixedVaultPath()
+    return { path: p, exists: existsSync(p) }
   })
 
-  handle(CH.vaultPickNewPath, async (_e, useDefault?: boolean) => {
-    const defaultPath = defaultVaultPath()
-
-    // 默认路径：跳过"另存为"，直接落到安装目录 data/，并先把目录建好
-    if (useDefault) {
-      const dir = dirname(defaultPath)
-      try {
-        mkdirSync(dir, { recursive: true })
-      } catch {
-        return {
-          ok: false,
-          reason: `无法创建数据目录：${dir}。程序可能装在受保护目录，请以管理员身份运行，或点「自定义位置…」另选路径`,
-        }
+  /** 建库路径固定，不再弹"另存为"；参数保留只为兼容旧前端调用 */
+  handle(CH.vaultPickNewPath, async () => {
+    const fixed = fixedVaultPath()
+    const dir = dirname(fixed)
+    try {
+      mkdirSync(dir, { recursive: true })
+    } catch {
+      return {
+        ok: false,
+        reason: `无法创建数据目录：${dir}。程序可能装在受保护目录，请以管理员身份运行`,
       }
-      if (existsSync(defaultPath)) {
-        return {
-          ok: false,
-          reason: `默认数据库已存在：${defaultPath}。请点「打开已有数据库」选中它，或点「自定义位置…」新建另一个`,
-        }
-      }
-      return { ok: true, path: defaultPath }
     }
-
-    const win = parentWindow()
-    const opts: Electron.SaveDialogOptions = {
-      title: '新建数据库',
-      defaultPath,
-      filters: KDBX_FILTER,
+    if (existsSync(fixed)) {
+      return { ok: false, reason: `数据库已存在：${fixed}。直接用它解锁即可（无需新建）` }
     }
-    const picked = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts)
-    if (picked.canceled || !picked.filePath) return { ok: false, reason: '已取消' }
-    if (existsSync(picked.filePath)) {
-      // 绝不覆盖已有库
-      return { ok: false, reason: '该文件已存在，请换个文件名（本应用不会覆盖已有数据库）' }
-    }
-    return { ok: true, path: picked.filePath }
+    return { ok: true, path: fixed }
   })
 
-  handle(CH.vaultPickExisting, async () => {
-    const win = parentWindow()
-    const opts: Electron.OpenDialogOptions = {
-      title: '打开已有数据库',
-      properties: ['openFile'],
-      filters: KDBX_FILTER,
-    }
-    const picked = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
-    if (picked.canceled || picked.filePaths.length === 0) return { ok: false, reason: '已取消' }
-    const p = picked.filePaths[0]
-    ctx.config.patch({ vaultPath: p })
-    return { ok: true, path: p }
-  })
+  /** 换库入口已关闭：主库位置固定，避免同步与自定义路径互相覆盖 */
+  handle(CH.vaultPickExisting, async () => ({
+    ok: false,
+    reason: `库位置已固定为 ${fixedVaultPath()}，不支持打开其他位置的库`,
+  }))
 
   // ---------- 建库 ----------
 
@@ -391,19 +406,21 @@ export function registerIpc(ctx: IpcContext): void {
     const cli = ctx.getCli()
     if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: ERROR_MESSAGE.CLI_NOT_FOUND }
 
-    const created = await createDatabase(cli.path, req.path, req.password)
+    // 忽略前端传来的路径：固定位置是唯一真相源（见 fixedVaultPath）
+    const target = fixedVaultPath()
+    const created = await createDatabase(cli.path, target, req.password)
     if (!created.ok) {
       return { ok: false, code: 'DB_CREATE_FAILED', message: `建库失败：${created.error ?? '未知错误'}` }
     }
 
-    ctx.config.patch({ vaultPath: req.path })
+    ctx.config.patch({ vaultPath: target })
 
     // 建完立刻解锁，省一次输密码
     const secret = Buffer.from(req.password, 'utf8')
     try {
-      const kdf = await checkKdf(cli.path, req.path, secret).catch(() => undefined)
-      ctx.session.set(secret, req.path)
-      const idx = await applyIndex(cli.path, req.path, secret)
+      const kdf = await checkKdf(cli.path, target, secret).catch(() => undefined)
+      ctx.session.set(secret, target)
+      const idx = await applyIndex(cli.path, target, secret)
       return { ok: true, entries: idx.entries, kdf }
     } catch {
       secret.fill(0)
@@ -668,6 +685,175 @@ export function registerIpc(ctx: IpcContext): void {
 
   // ---------- 设置 ----------
 
+  /* ---------------- WebDAV 同步主库（v1.36） ---------------- */
+
+  /** 试读一个候选库文件：能让当前主密码打开才算可用 */
+  async function verifyVaultFile(file: string): Promise<boolean> {
+    const cli = ctx.getCli()
+    const secret = ctx.session.get()
+    if (!cli.ok || !cli.path || !secret) return false
+    try {
+      const r = await runCli(cli.path, ['ls', file], { stdin: [secret], timeoutMs: 20_000 })
+      return r.code === 0
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * 用远端内容替换本地主库。
+   * 顺序是硬要求：先备份当前本地库（万一远端那个是错的）→ 覆盖 → 重建索引。
+   * 全程置位 writeState，让外部变更监视把这当成"自己写的"，否则会立刻报一次假的外部修改。
+   */
+  async function replaceLocalVault(data: Buffer): Promise<void> {
+    const dbPath = ctx.config.get().vaultPath
+    const cli = ctx.getCli()
+    const secret = ctx.session.get()
+    if (!dbPath || !cli.ok || !cli.path || !secret) {
+      throw new Error('需要先解锁才能拉取远端更新')
+    }
+
+    ctx.writeState.active = true
+    try {
+      backupBeforeWrite(dbPath, ctx.backupDir, 20)
+      writeFileSync(dbPath, data)
+      await applyIndex(cli.path, dbPath, secret)
+    } finally {
+      ctx.writeState.active = false
+    }
+
+    ctx.sync?.markSelfWrite()
+    ctx.getWebContents()?.send(CH.pushEntries, ctx.getEntries())
+  }
+
+  const davSyncer = new RemoteSyncer(
+    {
+      getVaultPath: () => ctx.config.get().vaultPath,
+      getLocalEntryCount: () => ctx.getEntries().length,
+      verifyVault: verifyVaultFile,
+      replaceLocal: replaceLocalVault,
+      markSelfWrite: () => ctx.sync?.markSelfWrite(),
+      stateFile: join(app.getPath('userData'), 'webdav-sync-state.json'),
+    },
+    (opts) =>
+      new WebDavClient({
+        baseUrl: opts.url,
+        username: opts.username,
+        password: opts.password,
+        timeoutMs: 30_000,
+      }),
+  )
+
+  /** 组装当前状态（渲染层展示用，绝不返回密码） */
+  const webdavSnapshot = (): WebDavSettings => {
+    const cfg = ctx.config.get().webdav
+    const st = davSyncer.getStatus()
+    return {
+      enabled: cfg.enabled,
+      configured: Boolean(cfg.url && cfg.username && cfg.passwordEnc),
+      url: cfg.url,
+      username: cfg.username,
+      remoteDir: cfg.remoteDir,
+      autoUpload: cfg.autoUpload,
+      intervalMs: cfg.intervalMs,
+      hasPassword: Boolean(cfg.passwordEnc),
+      passwordPlain: cfg.passwordPlain,
+      running: st.running,
+      lastResult: st.lastResult,
+      lastError: st.lastError,
+      lastSyncAt: st.lastSyncAt,
+      pendingConflictFile: st.pendingConflictFile,
+    }
+  }
+
+  /** 改 WebDAV 配置（设置页与独立通道共用这一份逻辑） */
+  async function applyWebdavPatch(w: WebDavPatch): Promise<void> {
+    const cur = ctx.config.get().webdav
+    const next = { ...cur }
+
+    if (typeof w.enabled === 'boolean') next.enabled = w.enabled
+    // 末尾斜杠会在拼 URL 时产生 `//`，某些服务器直接 404
+    if (typeof w.url === 'string') next.url = w.url.trim().replace(/\/+$/, '')
+    if (typeof w.username === 'string') next.username = w.username.trim()
+    if (typeof w.remoteDir === 'string') next.remoteDir = w.remoteDir.trim() || '/kpvault'
+    if (typeof w.autoUpload === 'boolean') next.autoUpload = w.autoUpload
+    if (typeof w.intervalMs === 'number' && Number.isFinite(w.intervalMs)) {
+      next.intervalMs = Math.max(15_000, Math.min(3_600_000, Math.round(w.intervalMs)))
+    }
+
+    // 密码：空串表示清除，非空则加密后存（和浏览器令牌同一套 safeStorage 封装）
+    if (typeof w.password === 'string') {
+      if (w.password === '') {
+        next.passwordEnc = null
+        next.passwordPlain = false
+      } else {
+        const enc = await encryptToken(w.password)
+        next.passwordEnc = enc.tokenEnc
+        next.passwordPlain = enc.tokenPlain
+      }
+    }
+
+    ctx.config.patch({ webdav: next })
+    restartDavTimer()
+  }
+
+  const pushWebdav = (): void => {
+    ctx.getWebContents()?.send(CH.pushWebdavState, webdavSnapshot())
+  }
+
+  /** 取一次解密后的凭据；没有密码就直接返回 null（不拿空密码去连） */
+  async function davCredentials(): Promise<{ username: string; password: string } | null> {
+    const cfg = ctx.config.get().webdav
+    if (!cfg.passwordEnc) return null
+    const password = cfg.passwordPlain ? cfg.passwordEnc : await decryptToken(cfg.passwordEnc)
+    if (!password) return null
+    return { username: cfg.username, password }
+  }
+
+  /**
+   * 跑一轮同步。所有触发点都走这里：写库后（push）、定时（auto）、用户点（manual）。
+   * **任何失败都只记状态，不抛给调用方** —— 网盘挂了不能影响本地写库。
+   */
+  async function runDavSync(mode: 'auto' | 'push' | 'manual'): Promise<RemoteResult> {
+    const cfg = ctx.config.get().webdav
+    const vaultPath = ctx.config.get().vaultPath
+
+    if (!cfg.enabled) return { ok: false, action: 'skipped', message: '未启用 WebDAV 同步' }
+    if (!cfg.url || !cfg.username) return { ok: false, action: 'skipped', message: 'WebDAV 配置不完整' }
+    if (!vaultPath) return { ok: false, action: 'skipped', message: '还没有选择库' }
+
+    const cred = await davCredentials()
+    if (!cred) return { ok: false, action: 'skipped', message: '没有保存 WebDAV 密码' }
+
+    pushWebdav()
+    const r = await davSyncer.syncOnce(mode, {
+      url: cfg.url,
+      remoteDir: cfg.remoteDir,
+      vaultPath,
+      username: cred.username,
+      password: cred.password,
+    })
+    pushWebdav()
+    return r
+  }
+
+  /** 定时检查远端；启用状态或间隔变化时重建 */
+  let davTimer: NodeJS.Timeout | null = null
+  function restartDavTimer(): void {
+    if (davTimer) {
+      clearInterval(davTimer)
+      davTimer = null
+    }
+    const cfg = ctx.config.get().webdav
+    if (!cfg.enabled) return
+    const interval = Math.max(15_000, cfg.intervalMs || 60_000)
+    davTimer = setInterval(() => {
+      void runDavSync('auto')
+    }, interval)
+    // 定时器不该拖住进程退出
+    davTimer.unref?.()
+  }
+
   const readSettings = (): AppSettings => {
     const cfg = ctx.config.get()
     return {
@@ -678,6 +864,7 @@ export function registerIpc(ctx: IpcContext): void {
       updateEnabled: cfg.update.enabled,
       updateBaseUrl: cfg.update.baseUrl,
       browserConfirmReveal: cfg.browser.confirmReveal,
+      webdav: webdavSnapshot(),
       cliPath: cfg.cli.path,
       vaultPath: cfg.vaultPath,
       appVersion: app.getVersion(),
@@ -711,6 +898,11 @@ export function registerIpc(ctx: IpcContext): void {
       const enabled = typeof patch.updateEnabled === 'boolean' ? patch.updateEnabled : cfg.update.enabled
       // 启用但没填地址 → 视为未启用，避免每次都请求空 URL
       ctx.config.patch({ update: { ...cfg.update, baseUrl, enabled: enabled && baseUrl.length > 0 } })
+    }
+
+    if (patch.webdav) {
+      // 配置改动即时生效：密码重新加密、定时器重建
+      await applyWebdavPatch(patch.webdav)
     }
 
     if (typeof patch.browserConfirmReveal === 'boolean') {
@@ -1265,6 +1457,92 @@ export function registerIpc(ctx: IpcContext): void {
 
     return { ok: true, paths: r, truncated: r.length >= 200 }
   })
+
+  /* ---------------- WebDAV 同步的 IPC ---------------- */
+
+  ipcMain.handle(CH.webdavState, () => ({ ok: true, state: webdavSnapshot() }))
+
+  ipcMain.handle(CH.webdavPatch, async (_e, patch: WebDavPatch) => {
+    await applyWebdavPatch(patch ?? {})
+    pushWebdav()
+    return { ok: true, state: webdavSnapshot() }
+  })
+
+  ipcMain.handle(CH.webdavTest, async () => {
+    const cfg = ctx.config.get().webdav
+    if (!cfg.url || !cfg.username) {
+      return { ok: false, message: '先填服务器地址和用户名' }
+    }
+    const cred = await davCredentials()
+    if (!cred) return { ok: false, message: '先填 WebDAV 密码（应用密码，不是登录密码）' }
+
+    const client = new WebDavClient({
+      baseUrl: cfg.url,
+      username: cred.username,
+      password: cred.password,
+      timeoutMs: 20_000,
+    })
+    return client.test()
+  })
+
+  ipcMain.handle(CH.webdavSyncNow, async () => runDavSync('manual'))
+
+  /**
+   * 新设备首次使用：把远端主库下载到固定位置。
+   *
+   * 这条路径存在的意义是**别让第二台机器自己建库** —— 两台机器各建一个库再用同一个
+   * 主密码，同步时分不清哪边是对的，只能靠冲突副本救。
+   *
+   * 此时还没有主密码，没法用 `keepassxc-cli` 试读，所以只校验 KDBX 文件头。
+   * 本地已有库时**一律拒绝**，绝不覆盖。
+   */
+  ipcMain.handle(CH.webdavDownloadVault, async () => {
+    const cfg = ctx.config.get().webdav
+    if (!cfg.url || !cfg.username) return { ok: false, message: '先填服务器地址和用户名' }
+    const cred = await davCredentials()
+    if (!cred) return { ok: false, message: '先填 WebDAV 密码（应用密码，不是登录密码）' }
+
+    const target = fixedVaultPath()
+    if (existsSync(target)) {
+      return { ok: false, message: `本地已有数据库（${target}），不会覆盖` }
+    }
+
+    const client = new WebDavClient({
+      baseUrl: cfg.url,
+      username: cred.username,
+      password: cred.password,
+      timeoutMs: 30_000,
+    })
+    const remotePath = remoteVaultPath(cfg.remoteDir, target)
+
+    try {
+      const info = await client.stat(remotePath)
+      if (!info.exists) {
+        return { ok: false, message: `远端没有找到 ${remotePath}，先确认地址和目录` }
+      }
+      // 数据库不会这么大；挡住"远端放了个几百 MB 的东西"把内存吃穿
+      if (info.size > 100 * 1024 * 1024) {
+        return { ok: false, message: `远端文件异常大（${Math.round(info.size / 1048576)} MB），已放弃下载` }
+      }
+      const buf = await client.download(remotePath)
+      if (!looksLikeKdbx(buf)) {
+        return { ok: false, message: '远端那个文件不是 KeePass 数据库（文件头不对）' }
+      }
+
+      mkdirSync(dirname(target), { recursive: true })
+      writeFileSync(target, buf)
+      // 记住"这个远端文件我们已经有了"，避免首次同步又把它判成冲突
+      await davSyncer.adoptRemote(cfg.url, cfg.remoteDir, target, buf, info.etag, info.size)
+      pushWebdav()
+      console.log('[webdav] 已从远端恢复主库：%s（%d 字节）', target, buf.length)
+      return { ok: true, path: target, size: buf.length }
+    } catch (err) {
+      return { ok: false, message: err instanceof Error ? err.message : '下载失败' }
+    }
+  })
+
+  // 启动时若已启用，起定时器（第一次检查留出 20s 让解锁/索引稳定）
+  restartDavTimer()
 
   // 锁定时：清空索引 + 通知渲染进程清空内存视图（§3.2 / D5）
   ctx.session.onLock((reason: LockReason) => {

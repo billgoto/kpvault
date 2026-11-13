@@ -48,6 +48,14 @@ export const CH = {
   browserRegenerateToken: 'browser:regenerateToken',
   browserOpenExtFolder: 'browser:openExtFolder',
 
+  webdavState: 'webdav:state',
+  webdavPatch: 'webdav:patch',
+  webdavTest: 'webdav:test',
+  webdavSyncNow: 'webdav:syncNow',
+  webdavDownloadVault: 'webdav:downloadVault',
+  /** 主进程 → 渲染进程：同步状态变化（进行中/成功/冲突/失败） */
+  pushWebdavState: 'webdav:stateChanged',
+
   appCopyText: 'app:copyText',
   settingsGet: 'settings:get',
   settingsPatch: 'settings:patch',

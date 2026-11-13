@@ -1,8 +1,8 @@
 import type {
   AppSettings, BackupCheckState, BackupList, BrowserBridgeState, CliStatus, MergeReport, SettingsPatch,
   SyncState, UpdateState, CreateRequest, EntryDetail, EntryPatch, EntrySummary, GroupRequest,
-  LockedEvent, MoveRequest, NewEntry, ProgressEvent, RenameGroupRequest, SearchResult, SessionState,
-  UnlockResult, VaultTarget, WriteResult,
+  LockedEvent, MoveRequest, NewEntry, ProgressEvent, RemoteSyncResult, RenameGroupRequest, SearchResult,
+  SessionState, UnlockResult, VaultTarget, WebDavPatch, WebDavSettings, WriteResult,
 } from './types'
 
 /**
@@ -69,6 +69,19 @@ export interface VaultApi {
     openExtensionFolder(): Promise<{ ok: boolean }>
     /** 复制文本到剪贴板（主进程实现，避免渲染层权限差异） */
     copyText(text: string): Promise<{ ok: boolean; message?: string }>
+
+    /** WebDAV 同步主库：当前状态（不含密码） */
+    webdavState(): Promise<{ ok: boolean; state: WebDavSettings }>
+    /** 改 WebDAV 配置（密码为空串表示清除） */
+    patchWebdav(patch: WebDavPatch): Promise<{ ok: boolean; state: WebDavSettings }>
+    /** 用当前配置试连一次 */
+    testWebdav(): Promise<{ ok: boolean; message: string }>
+    /** 立即同步（无视冲突阻塞） */
+    syncWebdavNow(): Promise<RemoteSyncResult>
+    /** 新设备：把远端主库下载到固定位置（本地已有库时拒绝，绝不覆盖） */
+    downloadVaultFromWebdav(): Promise<{ ok: boolean; path?: string; size?: number; message?: string }>
+    /** 订阅同步状态变化（进行中/成功/冲突/失败） */
+    onWebdavState(cb: (s: WebDavSettings) => void): () => void
     /** 读取设置 */
     getSettings(): Promise<AppSettings>
     /** 修改设置（改动立即生效） */
@@ -79,8 +92,12 @@ export interface VaultApi {
      * 新建库路径：useDefault=true 直接返回默认路径（安装目录/data/kpvault.kdbx）并建好目录；
      * 否则弹"另存为"（默认定位到同一路径）。已存在一律拒绝，绝不覆盖。
      */
+    /** 取建库路径：参数已无意义，主进程一律返回固定位置（v1.37） */
     pickNewPath(useDefault?: boolean): Promise<{ ok: true; path: string } | { ok: false; reason: string }>
-    /** 打开已有库：弹"打开文件"，选中即写配置 */
+    /**
+     * 已废弃（v1.37）：库位置固定为安装目录 `data/main.kdbx`，主进程一律返回拒绝原因。
+     * 保留通道只为兼容旧前端，新代码不该调用。
+     */
     pickExisting(): Promise<{ ok: true; path: string } | { ok: false; reason: string }>
     create(req: CreateRequest): Promise<UnlockResult>
     show(path: string, withPassword?: boolean): Promise<{ ok: boolean; detail?: EntryDetail; code?: string; message?: string }>
