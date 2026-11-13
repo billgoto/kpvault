@@ -101,6 +101,15 @@ export function registerIpc(ctx: IpcContext): void {
     return wc ? BrowserWindow.fromWebContents(wc) : null
   }
 
+  // ---------- 自绘标题栏（frame:false）的窗口控制：无最大化 ----------
+  handle(CH.winMinimize, () => {
+    parentWindow()?.minimize()
+  })
+  handle(CH.winClose, () => {
+    // 用 win.close() 而非 app.quit()，让「关闭时最小化到托盘」的判断继续生效
+    parentWindow()?.close()
+  })
+
   // ---------- 写闸门（§4.3.6） ----------
 
   /** 读操作 / 写操作成功后刷新指纹 */
@@ -293,7 +302,7 @@ export function registerIpc(ctx: IpcContext): void {
       properties: ['openDirectory'],
     }
     const picked = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
-    if (picked.canceled || picked.filePaths.length === 0) return { ok: false, reason: '已取消' }
+    if (picked.canceled || picked.filePaths.length === 0) return { ok: false, canceled: true }
 
     const found = findCliInDir(picked.filePaths[0], 2)
     if (!found) {
@@ -313,7 +322,7 @@ export function registerIpc(ctx: IpcContext): void {
           : [{ name: 'All', extensions: ['*'] }],
     }
     const picked = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
-    if (picked.canceled || picked.filePaths.length === 0) return { ok: false, reason: '已取消' }
+    if (picked.canceled || picked.filePaths.length === 0) return { ok: false, canceled: true }
     return adopt(picked.filePaths[0])
   })
 

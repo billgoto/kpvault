@@ -56,10 +56,12 @@ export const useSessionStore = defineStore('session', () => {
   async function pickCliDirectory(): Promise<void> {
     ui.error = ''
     try {
-      await ui.runAction('pickCli', '正在校验所选的目录…', async () => {
+      await ui.runAction('pickCli', '正在选择目录…', async () => {
         const r = await window.api.cli.pickDirectory()
-        if ('ok' in r && r.ok) cli.value = r
-        else ui.error = 'reason' in r ? String(r.reason) : '选择失败'
+        // 取消对话框不是错误：保持原 CLI 状态，也不写全局错误行（侧栏会挂它）
+        if (r.canceled) return
+        if (r.ok) cli.value = r
+        else ui.error = r.reason ?? '选择失败'
       })
     } catch (err) {
       ui.error = err instanceof Error ? err.message : '选择失败'
@@ -69,10 +71,11 @@ export const useSessionStore = defineStore('session', () => {
   async function pickCliExe(): Promise<void> {
     ui.error = ''
     try {
-      await ui.runAction('pickCli', '正在校验所选的文件…', async () => {
+      await ui.runAction('pickCli', '正在选择文件…', async () => {
         const r = await window.api.cli.pickExe()
-        if ('ok' in r && r.ok) cli.value = r
-        else ui.error = 'reason' in r ? String(r.reason) : '选择失败'
+        if (r.canceled) return
+        if (r.ok) cli.value = r
+        else ui.error = r.reason ?? '选择失败'
       })
     } catch (err) {
       ui.error = err instanceof Error ? err.message : '选择失败'

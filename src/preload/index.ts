@@ -28,10 +28,13 @@ const api: VaultApi = {
     detect: (): Promise<CliStatus> => call(CH.cliDetect),
     choosePath: (path: string): Promise<CliStatus | { ok: false; reason: string }> =>
       call(CH.cliChoosePath, path),
-    pickDirectory: (): Promise<CliStatus | { ok: false; reason: string }> =>
-      call(CH.cliPickDirectory),
-    pickExe: (): Promise<CliStatus | { ok: false; reason: string }> => call(CH.cliPickExe),
+    pickDirectory: (): Promise<CliStatus> => call(CH.cliPickDirectory),
+    pickExe: (): Promise<CliStatus> => call(CH.cliPickExe),
     openDownloadPage: (): Promise<{ ok: boolean }> => call(CH.cliOpenDownload),
+  },
+  win: {
+    minimize: (): Promise<void> => call(CH.winMinimize),
+    close: (): Promise<void> => call(CH.winClose),
   },
   vault: {
     unlock: (password: string): Promise<UnlockResult> => call(CH.vaultUnlock, password),

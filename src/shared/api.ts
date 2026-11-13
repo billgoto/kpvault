@@ -14,11 +14,17 @@ export interface VaultApi {
     status(): Promise<CliStatus>
     detect(): Promise<CliStatus>
     choosePath(path: string): Promise<CliStatus | { ok: false; reason: string }>
-    /** 打开目录选择框；会自动在目录（及下一层）里找 keepassxc-cli.exe */
-    pickDirectory(): Promise<CliStatus | { ok: false; reason: string }>
-    /** 兜底：直接选 keepassxc-cli.exe 文件 */
-    pickExe(): Promise<CliStatus | { ok: false; reason: string }>
+    /** 打开目录选择框；会自动在目录（及下一层）里找 keepassxc-cli.exe。
+     *  用户取消时返回 canceled:true，调用方不应报错 */
+    pickDirectory(): Promise<CliStatus>
+    /** 兜底：直接选 keepassxc-cli.exe 文件；取消同上 */
+    pickExe(): Promise<CliStatus>
     openDownloadPage(): Promise<{ ok: boolean }>
+  }
+  /** 自绘标题栏的窗口控制（frame:false 后没有系统按钮）；窗口不可最大化 */
+  win: {
+    minimize(): Promise<void>
+    close(): Promise<void>
   }
   vault: {
     unlock(password: string): Promise<UnlockResult>

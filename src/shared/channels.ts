@@ -60,6 +60,10 @@ export const CH = {
   settingsGet: 'settings:get',
   settingsPatch: 'settings:patch',
 
+  /** 自绘标题栏（frame:false）的窗口控制：窗口不可最大化，只留最小化 / 关闭 */
+  winMinimize: 'win:minimize',
+  winClose: 'win:close',
+
   /** 主进程 → 渲染进程：已锁定，必须清空内存视图并遮罩 */
   pushLocked: 'vault:locked',
   /**

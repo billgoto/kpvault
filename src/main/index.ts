@@ -1,4 +1,4 @@
-import { app, BrowserWindow, globalShortcut, powerMonitor, session as electronSession, shell } from 'electron'
+import { app, BrowserWindow, globalShortcut, Menu, powerMonitor, session as electronSession, shell } from 'electron'
 import { join } from 'node:path'
 import type { CliStatus, EntrySummary } from '../shared/types'
 import { ConfigStore } from './config/store'
@@ -49,6 +49,53 @@ function applyCsp(): void {
   })
 }
 
+/**
+ * 去掉默认菜单后，Windows/Linux 上挂在菜单 role 上的标准编辑快捷键会一并失效，
+ * 这里在窗口输入阶段补回。Ctrl+C 特意**不** preventDefault：无选区时它是
+ * 「复制密码」快捷键（见 useGlobalKeys），有选区/输入框内则由 wc.copy() 复制文本。
+ */
+function installEditShortcuts(win: BrowserWindow): void {
+  win.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown' || !(input.control || input.meta)) return
+    const key = input.key.toLowerCase()
+    const wc = win.webContents
+
+    // dev 下替代默认菜单里的 View > Toggle Developer Tools
+    if (isDev && input.shift && key === 'i') {
+      event.preventDefault()
+      wc.toggleDevTools()
+      return
+    }
+
+    switch (key) {
+      case 'c':
+        wc.copy()
+        return
+      case 'x':
+        event.preventDefault()
+        wc.cut()
+        return
+      case 'v':
+        event.preventDefault()
+        wc.paste()
+        return
+      case 'a':
+        event.preventDefault()
+        wc.selectAll()
+        return
+      case 'z':
+        event.preventDefault()
+        if (input.shift) wc.redo()
+        else wc.undo()
+        return
+      case 'y':
+        event.preventDefault()
+        wc.redo()
+        return
+    }
+  })
+}
+
 function createWindow(): void {
   mainWindow = new BrowserWindow({
     width: 1100,
@@ -56,6 +103,11 @@ function createWindow(): void {
     minWidth: 860,
     minHeight: 560,
     show: false,
+    // 完全自绘标题栏：系统标题栏交给 .bar（TopBar.vue）承担
+    frame: false,
+    // 禁用最大化：去掉 WS_MAXIMIZEBOX，Win+Up / 系统菜单也无法把窗口撑满
+    maximizable: false,
+    resizable: true,
     backgroundColor: '#111318',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -67,6 +119,10 @@ function createWindow(): void {
     },
   })
 
+  // 默认菜单已移除，补回标准编辑快捷键
+  installEditShortcuts(mainWindow)
+
+  // 自绘标题栏：不再有最大化状态，也无需推送窗口状态变化
   mainWindow.on('ready-to-show', () => mainWindow?.show())
 
   // 关窗默认最小化到托盘（§4.9）；退出流程不受影响
@@ -183,6 +239,10 @@ app.on('second-instance', () => {
 })
 
 app.whenReady().then(async () => {
+  // 不显示 Electron 默认的 File / Edit / View / Window / Help 菜单栏；
+  // 菜单附带的编辑快捷键由 installEditShortcuts() 在窗口侧补回
+  Menu.setApplicationMenu(null)
+
   config = new ConfigStore(app.getPath('userData'))
   sessionStore.setIdleTimeout(config.get().session.idleTimeoutMs)
   applyCsp()
@@ -285,6 +345,14 @@ app.whenReady().then(async () => {
     getAccelerator: () => config.get().shortcuts.accelerator,
     quit: quitApp,
   })
+
+  // 托盘是唯一的退出入口（关窗默认最小化到托盘）。万一托盘创建失败，
+  // 留一个仅含「退出」的极简菜单兜底，避免用户彻底失去退出途径。
+  if (!tray.ok) {
+    Menu.setApplicationMenu(
+      Menu.buildFromTemplate([{ label: '文件', submenu: [{ label: '退出', click: quitApp }] }]),
+    )
+  }
 
   syncWatcher.start()
   console.log('[tray] created:', tray.ok)

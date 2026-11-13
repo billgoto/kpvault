@@ -10,6 +10,7 @@
   height: 100%;
   display: flex;
   flex-direction: column;
+  border: 1px solid var(--border); /* frame:false 后给窗口一条可见边界 */
 }
 
 /* ---------- 顶栏 ---------- */
@@ -22,6 +23,70 @@
   border-bottom: 1px solid var(--border);
   background: var(--panel);
   flex: none;
+  /* 自绘标题栏：整条顶栏都是拖动区；无双击最大化，标题文字不必再开 no-drag */
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+/* 拖动区里的交互元素必须排除，否则系统接管鼠标、按钮点不动 */
+.bar button,
+.bar input,
+.bar select,
+.bar a,
+.bar .win-controls {
+  -webkit-app-region: no-drag;
+}
+
+.bar > button {
+  padding: 6px 10px;
+  font-size: 12px;
+  /* 文案变长后不允许被 flex 压缩：窄窗口由 .status 省略号让位，按钮不折行 */
+  flex: none;
+  white-space: nowrap;
+}
+
+.bar .status {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.win-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  margin-left: 2px;
+  padding-left: 12px;
+  border-left: 1px solid var(--border);
+}
+
+.win-btn {
+  width: 34px;
+  height: 28px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-family: 'Segoe UI Symbol', 'Segoe UI', sans-serif;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.win-btn:hover:not(:disabled) {
+  border-color: transparent;
+  background: #262b36;
+  color: var(--text);
+}
+
+.win-btn.close:hover:not(:disabled) {
+  background: #c42b2b;
+  color: #fff;
 }
 
 .status {
@@ -178,7 +243,7 @@ button.mini {
   border-right: 1px solid var(--border);
   overflow: auto;
   padding: 12px;
-  background: #14161c;
+  background: var(--sidebar);
 }
 
 .sidebar-head {
@@ -203,14 +268,14 @@ button.mini {
 }
 
 .group h3 {
+  position: relative; /* 分组操作按钮的定位锚点 */
   font-size: 11px;
   color: var(--muted);
   margin: 14px 4px 6px;
   font-weight: 500;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
+  min-height: 22px; /* 常驻按钮高度，悬停时行高不跳动 */
 }
 
 .item {
@@ -398,20 +463,36 @@ button.mini {
   gap: 8px;
 }
 
-/* 分组标题：悬停才露出 +/× ，避免侧栏噪音 */
+/* 分组标题：悬停才露出操作按钮。
+   按钮绝对定位浮在标题右侧，不参与 flex 布局，
+   所以悬停前后标题行宽度不变，既不会撑宽侧栏也不会挤压分组名。 */
 .group-name {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .group-ops {
-  display: none;
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
   gap: 2px;
+  padding-left: 14px;
+  /* 左侧渐隐，长分组名被按钮区遮住时不会出现硬切边 */
+  background: linear-gradient(to right, rgba(20, 22, 28, 0), var(--sidebar) 14px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
 }
 
-.group:hover .group-ops {
-  display: flex;
+.group:hover .group-ops,
+.group-ops:focus-within {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .confirm {
@@ -503,43 +584,107 @@ button.mini {
 
 /* ---------- 设置页 ---------- */
 
+/* 全页共用一套两列栅格：标签列定宽，所有控件左边缘对齐 */
+.settings-panel {
+  --setting-label: 150px;
+  --setting-gap: 14px;
+}
+
+/* 内容限宽，超宽窗口下说明文字不会拉成一整行；背景仍由 .backup-panel 铺满全屏 */
+.settings-panel > .backup-head,
+.settings-panel > .settings-group {
+  max-width: 720px;
+}
+
+.settings-panel > .backup-head h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
 .settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   margin-top: 18px;
   padding-top: 14px;
   border-top: 1px solid var(--border);
 }
 
-.settings-group h3 {
-  margin: 0 0 10px;
+/* 间距统一交给 gap：清掉 p / h3 / .row / dl 各自为政的 margin */
+.settings-group > * {
+  margin: 0;
+}
+
+.settings-group > h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 2px;
   font-size: 12px;
   font-weight: 600;
   color: var(--muted);
 }
 
+.settings-group > h3::before {
+  content: '';
+  flex: none;
+  width: 3px;
+  height: 12px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
 .setting {
-  display: flex;
+  display: grid;
+  grid-template-columns: var(--setting-label) minmax(0, 1fr);
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 10px;
+  column-gap: var(--setting-gap);
   font-size: 13px;
 }
 
-.setting.wide {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 6px;
+.setting > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+  white-space: nowrap;
 }
 
-.setting select,
-.setting input[type='text'] {
-  min-width: 180px;
+/* 输入框 / 下拉框 / 令牌行统一占满控件列，并限制最长宽度 */
+.setting > input,
+.setting > select,
+.setting > .token-row {
+  justify-self: start;
+  width: 100%;
+  max-width: 420px;
+  min-width: 0;
 }
 
-.setting input[type='checkbox'] {
+.setting > input[type='checkbox'] {
   width: 16px;
   height: 16px;
   accent-color: var(--accent);
+}
+
+/* 说明文字与按钮组收在与表单相同的宽度内，不再横跨整屏 */
+.settings-group > .hint-line,
+.settings-group > .warn,
+.settings-group > .row {
+  max-width: calc(var(--setting-label) + var(--setting-gap) + 420px);
+}
+
+.settings-group > .row {
+  gap: 8px;
+}
+
+.settings-group > .hint-line {
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.settings-group > .warn {
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .token-row {
@@ -554,6 +699,7 @@ button.mini {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
   padding: 6px 8px;
   font-family: ui-monospace, Consolas, monospace;
   font-size: 11px;
@@ -575,6 +721,13 @@ button.mini {
 }
 
 .update-meta dd {
+  margin: 0;
+}
+
+/* 「关于」也套用同一套列宽，仅作用于设置页（更新面板仍用上面的默认列宽） */
+.settings-panel .update-meta {
+  grid-template-columns: var(--setting-label) minmax(0, 1fr);
+  gap: 6px var(--setting-gap);
   margin: 0;
 }
 

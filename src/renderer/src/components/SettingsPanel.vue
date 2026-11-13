@@ -5,7 +5,7 @@ const st = useSettingsStore()
 </script>
 
 <template>
-  <div class="backup-panel">
+  <div class="backup-panel settings-panel">
     <div class="backup-head">
       <h2>设置</h2>
       <button @click="st.open = false">关闭</button>
@@ -34,10 +34,11 @@ const st = useSettingsStore()
     <section class="settings-group">
       <h3>快捷键</h3>
       <label class="setting">
-        <span>全局呼出（{{ st.settings?.globalAccelerator ?? '—' }}）</span>
+        <span>全局呼出</span>
         <input type="checkbox" :checked="st.settings?.globalShortcut" @change="st.onGlobalShortcutChange" />
       </label>
       <p class="hint-line">
+        当前快捷键 {{ st.settings?.globalAccelerator ?? '—' }} ·
         应用内：Ctrl+F 搜索 · Ctrl+N 新建 · Ctrl+Shift+N 新建分组 · Ctrl+L 锁定 · Ctrl+C 复制密码
       </p>
     </section>
@@ -122,7 +123,9 @@ const st = useSettingsStore()
           而是把远端存成冲突副本让你处理。密码用系统密钥加密保存。
         </p>
       </template>
+    </section>
 
+    <section class="settings-group">
       <h3>浏览器填充</h3>
       <label class="setting">
         <span>启用本地桥</span>
@@ -146,7 +149,7 @@ const st = useSettingsStore()
         任何拿到令牌的本机程序都能取到明文。只在你完全信任本机环境时保持关闭。
       </p>
 
-      <div class="setting wide">
+      <div class="setting">
         <span>配对令牌</span>
         <div class="token-row">
           <code class="token">{{ st.browser?.token ?? '—' }}</code>

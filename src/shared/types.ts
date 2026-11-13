@@ -14,6 +14,8 @@ export interface CliStatus {
   source?: 'config' | 'common' | 'path' | 'manual'
   /** ok=false 时的原因，直接给用户看 */
   reason?: string
+  /** 用户取消了路径选择对话框：不是失败，调用方应静默跳过、保持原状态 */
+  canceled?: boolean
 }
 
 /** 会话状态 */
