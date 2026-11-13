@@ -1,6 +1,8 @@
 node_modules/
 out/
 dist/
+# electron-builder 的临时目录（nsis.7z 单个数百 MB，绝不入库）
+build/
 release/
 *.log
 .DS_Store
