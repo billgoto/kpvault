@@ -105,6 +105,11 @@ const api: VaultApi = {
       ipcRenderer.on(CH.pushLocked, handler)
       return () => ipcRenderer.removeListener(CH.pushLocked, handler)
     },
+    onUnlocked: (cb: (r: UnlockResult) => void): (() => void) => {
+      const handler = (_ev: unknown, payload: UnlockResult): void => cb(payload)
+      ipcRenderer.on(CH.pushUnlocked, handler)
+      return () => ipcRenderer.removeListener(CH.pushUnlocked, handler)
+    },
   },
 }
 

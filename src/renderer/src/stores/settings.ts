@@ -8,8 +8,8 @@ import type { AppSettings, BrowserBridgeState, SettingsPatch, UpdateState } from
 /**
  * 设置域：会话/窗口/快捷键/更新源/浏览器配对 + L1 更新检查。
  *
- * 改动即时生效（主进程改完回一条最新的 settings），所以这里不做"草稿-保存"，
- * 每个控件直接 patch。唯一例外是清单地址：输入框要边打字边显示，用 draft。
+ * 改动即时生效（主进程改完回一条最新的 settings），所以这里不做"草稿-保存"，每个控件直接 patch。
+ * 更新清单地址不在界面上暴露（内置在 config 默认值里），所以这里没有对应的 draft。
  */
 export const useSettingsStore = defineStore('settings', () => {
   const ui = useUiStore()
@@ -19,7 +19,6 @@ export const useSettingsStore = defineStore('settings', () => {
   const open = ref(false)
   const settings = ref<AppSettings | null>(null)
   const browser = ref<BrowserBridgeState | null>(null)
-  const updateBaseUrlDraft = ref('')
 
   // ---- 更新（L1） ----
   const update = ref<UpdateState>({ enabled: false, currentVersion: '', status: 'disabled' })
@@ -28,7 +27,6 @@ export const useSettingsStore = defineStore('settings', () => {
   async function load(): Promise<void> {
     try {
       settings.value = await window.api.vault.getSettings()
-      updateBaseUrlDraft.value = settings.value.updateBaseUrl
       browser.value = await window.api.vault.browserState()
     } catch (err) {
       ui.flash(err instanceof Error ? err.message : '读取设置失败')
@@ -47,7 +45,6 @@ export const useSettingsStore = defineStore('settings', () => {
   async function apply(patch: SettingsPatch): Promise<void> {
     try {
       settings.value = await window.api.vault.patchSettings(patch)
-      updateBaseUrlDraft.value = settings.value.updateBaseUrl
     } catch (err) {
       ui.flash(err instanceof Error ? err.message : '保存设置失败')
     }
@@ -70,8 +67,9 @@ export const useSettingsStore = defineStore('settings', () => {
     void apply({ updateEnabled: (e.target as HTMLInputElement).checked })
   }
 
-  function onUpdateBaseUrlChange(): void {
-    void apply({ updateBaseUrl: updateBaseUrlDraft.value })
+  /** 填充前是否在应用内确认（默认关闭 = 直接放行，§4.8 v1.22） */
+  function onConfirmRevealChange(e: Event): void {
+    void apply({ browserConfirmReveal: (e.target as HTMLInputElement).checked })
   }
 
   async function onBrowserToggle(e: Event): Promise<void> {
@@ -124,7 +122,7 @@ export const useSettingsStore = defineStore('settings', () => {
         } else if (r.status === 'too-old') {
           updateOpen.value = true
         } else if (r.status === 'disabled') {
-          ui.flash('未配置更新源')
+          ui.flash('未启用检查更新（设置里打开）')
         } else {
           ui.flash(`检查失败：${r.message ?? '未知原因'}`)
         }
@@ -148,7 +146,6 @@ export const useSettingsStore = defineStore('settings', () => {
     open,
     settings,
     browser,
-    updateBaseUrlDraft,
     update,
     updateOpen,
     load,
@@ -158,7 +155,7 @@ export const useSettingsStore = defineStore('settings', () => {
     onCloseChange,
     onGlobalShortcutChange,
     onUpdateEnabledChange,
-    onUpdateBaseUrlChange,
+    onConfirmRevealChange,
     onBrowserToggle,
     regenBrowserToken,
     copyBrowserToken,

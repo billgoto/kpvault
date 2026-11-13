@@ -15,11 +15,49 @@ import type { EntrySummary } from '../../shared/types'
  * **明文密码只在 `reveal`（用户在主应用里点过确认）之后返回。**
  */
 
+/** 全量索引里的一条：字段名刻意极短，因为整份要落到扩展的 storage（1000 条 ≈ 120 KB） */
+export interface IndexEntry {
+  /** path */
+  p: string
+  /** title */
+  t: string
+  /** username */
+  u: string
+  /** group */
+  g: string
+  /** host（由主进程算好，扩展不再自己解析 URL —— 匹配规则只能有一份） */
+  h: string
+}
+
+export interface IndexPayload {
+  indexVersion: string
+  vaultHash: string
+  entries: IndexEntry[]
+  groups: string[]
+}
+
 export interface BrowserBridgeDeps {
   /** 应用版本，用于 hello */
   version: string
   isUnlocked: () => boolean
   lock: () => void
+  /**
+   * 用主密码解锁（扩展弹窗里输入）。
+   *
+   * **实现方必须复用与主界面相同的失败节流**：桥自己实现一套就等于给爆破开了旁路。
+   * 这里只负责把结果原样透出，不判断密码、不留存明文。
+   */
+  unlock: (password: string) => Promise<{ ok: boolean; code?: string; message?: string }>
+  /**
+   * 只取版本与库标识（`hello` 用）。
+   * 单独一个方法是为了避免每次 hello 都构造整份索引。
+   */
+  getIndexMeta: () => { indexVersion: string; vaultHash: string }
+  /**
+   * 全量索引（不含密码），给扩展做本地缓存。
+   * `indexVersion` 变化 = 库内容变了，扩展据此决定要不要重拉；`vaultHash` 变化 = 换库了，旧缓存必须作废。
+   */
+  getIndex: () => IndexPayload
   /** 索引（不含密码） */
   getEntries: () => EntrySummary[]
   /** 取密码：由调用方负责"用户确认"，这里只负责取 */
@@ -208,8 +246,18 @@ export async function startBridge(deps: BrowserBridgeDeps, opts: StartBridgeOpti
 
   const dispatch = async (body: RpcRequest): Promise<unknown> => {
     switch (body.type) {
-      case 'hello':
-        return { ok: true, app: 'kpvault', version: deps.version, locked: !deps.isUnlocked() }
+      case 'hello': {
+        const meta = deps.getIndexMeta()
+        return {
+          ok: true,
+          app: 'kpvault',
+          version: deps.version,
+          locked: !deps.isUnlocked(),
+          // 扩展只拿这两个比较值做 lazy sync，不必每次拉全量
+          indexVersion: meta.indexVersion,
+          vaultHash: meta.vaultHash,
+        }
+      }
 
       case 'ping':
         return { ok: true, locked: !deps.isUnlocked() }
@@ -218,6 +266,32 @@ export async function startBridge(deps: BrowserBridgeDeps, opts: StartBridgeOpti
         deps.lock()
         return { ok: true }
 
+      /**
+       * `unlock`：扩展里输入主密码解锁。
+       *
+       * 安全上只比 `reveal` 宽松一点点 —— 它不需要人工确认，因为**用户此刻就在扩展弹窗里
+       * 主动敲主密码**，再弹一次应用内确认框纯属多余。真正的护栏在别处：
+       *   1. 必须带令牌（本机其他程序没有令牌）；
+       *   2. 密码只在本进程内活到 `Buffer.from(...)` 那一刻，失败即 `fill(0)`；
+       *   3. 失败节流与主界面共用（`unlockWithPassword`），不额外暴露可爆破的入口。
+       * 响应里**不含密码**，也不回显任何库内容，扩展拿到 ok 之后自己再查 query。
+       */
+      case 'unlock': {
+        if (deps.isUnlocked()) return { ok: true, locked: false, already: true }
+
+        const password = typeof body.password === 'string' ? body.password : ''
+        if (!password) return { ok: false, code: 'BAD_BODY', message: '主密码不能为空' }
+        if (password.length > 256) return { ok: false, code: 'BAD_BODY', message: '主密码过长' }
+
+        const r = await deps.unlock(password)
+        if (!r.ok) {
+          // 只记错误码，绝不记密码本身
+          log(`扩展请求解锁失败：${r.code ?? 'UNKNOWN'}`)
+          return { ok: false, code: r.code ?? 'UNLOCK_FAILED', message: r.message ?? '解锁失败' }
+        }
+        return { ok: true, locked: false }
+      }
+
       case 'query': {
         if (!deps.isUnlocked()) return { ok: false, code: 'LOCKED', message: 'KPVault 已锁定' }
         const url = String(body.url ?? '')
@@ -225,8 +299,20 @@ export async function startBridge(deps: BrowserBridgeDeps, opts: StartBridgeOpti
           path: e.path,
           title: e.title,
           username: e.username ?? '',
+          group: e.group ?? '',
         }))
         return { ok: true, items }
+      }
+
+      /**
+       * `index`：全量索引（不含密码），扩展缓存到 `chrome.storage.local`。
+       *
+       * 未解锁时返回 `LOCKED` —— 此时主进程内存里本来就没有索引；
+       * 扩展保留旧缓存继续显示（用户明确要求"锁定后缓存留着"），只是填充前会提示先解锁。
+       */
+      case 'index': {
+        if (!deps.isUnlocked()) return { ok: false, code: 'LOCKED', message: 'KPVault 已锁定' }
+        return { ok: true, ...deps.getIndex() }
       }
 
       case 'reveal': {
@@ -245,6 +331,21 @@ export async function startBridge(deps: BrowserBridgeDeps, opts: StartBridgeOpti
 
         const password = await deps.revealPassword(path)
         return { ok: true, password, username: entry.username ?? '' }
+      }
+
+      /**
+       * `saveCheck`：登录后判断"该站点是否已有这个用户名"，用于决定气泡显示"保存"还是"更新"。
+       *
+       * 刻意**只比对用户名**：要判断密码是否相同就得 reveal，那要过一次应用内确认，
+       * 为了一个"文案是保存还是更新"付这个代价不值得。LastPass 在这个位置也是靠用户名 + host 判断。
+       */
+      case 'saveCheck': {
+        if (!deps.isUnlocked()) return { ok: false, code: 'LOCKED', message: 'KPVault 已锁定' }
+        const url = String(body.url ?? '')
+        const username = String(body.username ?? '')
+        const items = matchEntries(deps.getEntries(), url)
+        const hit = username ? items.find((e) => (e.username ?? '') === username) : undefined
+        return { ok: true, exists: Boolean(hit), path: hit?.path ?? '', count: items.length }
       }
 
       case 'save': {

@@ -128,6 +128,8 @@ export interface AppSettings {
   globalAccelerator: string
   updateEnabled: boolean
   updateBaseUrl: string
+  /** 填充前是否在应用内弹确认框（默认 false：直接放行，见 §4.8 v1.22） */
+  browserConfirmReveal: boolean
   cliPath: string | null
   vaultPath: string | null
   appVersion: string
@@ -139,6 +141,7 @@ export interface SettingsPatch {
   globalShortcut?: boolean
   updateEnabled?: boolean
   updateBaseUrl?: string
+  browserConfirmReveal?: boolean
 }
 
 /** 浏览器填充桥状态 */

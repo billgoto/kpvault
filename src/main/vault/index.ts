@@ -55,34 +55,32 @@ function columnIndex(header: string[], name: string, fallback: number): number {
 }
 
 /**
- * 用一次 `export -f csv` 建索引。
+ * 把 `export -f csv` 的输出解析成索引。抽成纯函数是为了能脱离真实 CLI 单测，
+ * 也为了让"哪些列被读、哪些列被刻意忽略"集中在一处。
  *
- * 关键（实测 A-6）：export 的 Group 列是 `<根组名>/<相对路径>`，
- * 而 show/add/edit/rm/mv 只接受**相对根组**的路径 —— 所以必须剥掉首段。
- * 根组名随系统语言变化，绝对不能硬编码。
+ * KeePassXC 的 CSV 列序：Group,Title,Username,Password,URL,Notes,TOTP,...
+ * 实测（A-6）Group 列是 `<根组名>/<相对路径>`，而 show/add/edit/rm/mv 只接受相对根组的路径，
+ * 所以必须剥掉首段；根组名随系统语言变化，绝对不能硬编码。
+ *
+ * **密码列（3）只跳过、不取值**；URL 列（4）必须取 —— 浏览器填充的域名匹配全靠它，
+ * 漏掉这一列会让"已匹配"永远是 0（v1.24 修的就是这个）。
  */
-export async function buildIndex(cliPath: string, dbPath: string, secret: Buffer): Promise<IndexResult> {
-  if (!existsSync(dbPath)) throw new VaultError('VAULT_NOT_FOUND')
-
-  const r = await runCli(cliPath, ['export', '-f', 'csv', dbPath], { stdin: [secret], timeoutMs: 30_000 })
-  if (r.code !== 0) {
-    throw new VaultError(mapCliError({ code: r.code, stderr: r.stderr, timedOut: r.timedOut, fileExists: true }))
-  }
-
-  const lines = r.stdout.split(/\r?\n/).filter((l) => l.trim() !== '')
+export function parseExportCsv(stdout: string): IndexResult {
+  const lines = stdout.split(/\r?\n/).filter((l) => l.trim() !== '')
   if (lines.length === 0) return { entries: [], rootName: '' }
 
   const header = parseCsvLine(lines[0])
   const iGroup = columnIndex(header, 'Group', 0)
   const iTitle = columnIndex(header, 'Title', 1)
   const iUser = columnIndex(header, 'Username', 2)
+  const iUrl = columnIndex(header, 'URL', 4)
   // 密码列（index 3）刻意不取值：索引只保留非敏感字段
 
   const rows = lines.slice(1).map(parseCsvLine)
 
   // 根组名取"所有行首段里出现次数最多的那个"。
   // 不能只看第一行：若首条恰好在根组，它的 Group 列就是「密码」本身（不含 "/"），
-  // 用 old 的 `firstGroup.includes('/')` 判定会得到空 rootName，
+  // 用 `firstGroup.includes('/')` 判定会得到空 rootName，
   // 结果是整库路径都不剥离前缀（根组条目 group 变成「密码」）——已由测试暴露。
   const segCount = new Map<string, number>()
   for (const cells of rows) {
@@ -101,15 +99,30 @@ export async function buildIndex(cliPath: string, dbPath: string, secret: Buffer
   const entries: EntrySummary[] = rows.map((cells) => {
     const group = rel(cells[iGroup] ?? '')
     const title = cells[iTitle] ?? ''
+    const url = (cells[iUrl] ?? '').trim()
     return {
       group,
       title,
       path: group ? `${group}/${title}` : title,
       username: cells[iUser] || undefined,
+      // 空 URL 留 undefined 而不是空串：扩展侧 `hostOf('')` 也是空，语义一致
+      url: url || undefined,
     }
   })
 
   return { entries, rootName }
+}
+
+/** 用一次 `export -f csv` 建索引（一次解密拿全库，不逐条 `show`） */
+export async function buildIndex(cliPath: string, dbPath: string, secret: Buffer): Promise<IndexResult> {
+  if (!existsSync(dbPath)) throw new VaultError('VAULT_NOT_FOUND')
+
+  const r = await runCli(cliPath, ['export', '-f', 'csv', dbPath], { stdin: [secret], timeoutMs: 30_000 })
+  if (r.code !== 0) {
+    throw new VaultError(mapCliError({ code: r.code, stderr: r.stderr, timedOut: r.timedOut, fileExists: true }))
+  }
+
+  return parseExportCsv(r.stdout)
 }
 
 /** KDF 体检（§8.6 加固 1）：只读一行，用来判断是否需要提示用户提升强度 */

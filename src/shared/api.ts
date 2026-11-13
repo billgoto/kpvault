@@ -26,6 +26,11 @@ export interface VaultApi {
     state(): Promise<SessionState>
     list(): Promise<{ ok: boolean; entries?: EntrySummary[]; code?: string }>
     onLocked(cb: (e: LockedEvent) => void): () => void
+    /**
+     * 订阅"已在别处解开"：浏览器扩展里输入主密码解锁后，主界面必须跟着切成条目视图，
+     * 否则应用看起来还锁着（用户会再解一次，白跑一次 KDF）。
+     */
+    onUnlocked(cb: (r: UnlockResult) => void): () => void
     /** 备份列表（只读目录，不需要解锁） */
     listBackups(): Promise<BackupList>
     /** 立即备份（manual，不参与自动轮转） */

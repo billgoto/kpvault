@@ -15,19 +15,35 @@ export interface AppConfig {
    * 浏览器填充桥（v1.13：本地 HTTP + 令牌）。
    * 默认开启：仅监听 127.0.0.1 + 扩展 Origin 校验 + 令牌，不开则扩展永远连不上。
    * token 用 safeStorage 加密后存这里（base64）；平台不支持加密时退化为明文并标记。
+   *
+   * `confirmReveal`（v1.22）：填充前是否在应用内弹确认框。**默认 false = 直接放行**，
+   * 把"人确认"这道闸改成可选项；代价是任何拿到令牌的本机程序都能直接取明文（见 §4.8）。
    */
-  browser: { enabled: boolean; tokenEnc: string | null; tokenPlain: boolean; port: number }
+  browser: {
+    enabled: boolean
+    tokenEnc: string | null
+    tokenPlain: boolean
+    port: number
+    confirmReveal: boolean
+  }
 }
+
+/**
+ * 更新清单地址内置为分发仓库的固定 latest 目录（§14.1：Gitee 只能用 generic provider，
+ * 必须固定标签目录，否则 URL 会随版本 tag 变化而失效）。
+ * 界面上不再暴露这个字段，需要改的高级场景直接编辑 config.json 的 update.baseUrl。
+ */
+const DEFAULT_UPDATE_BASE_URL = 'https://gitee.com/goobill/kpvault-releases/releases/download/latest/'
 
 const DEFAULTS: AppConfig = {
   vaultPath: null,
   keyFilePath: null,
   session: { idleTimeoutMs: 5 * 60 * 1000 },
   cli: { path: null, expectedVersion: '2.8.0', minVersion: '2.7.0' },
-  update: { enabled: false, baseUrl: '', channel: 'latest', checkIntervalMs: 86_400_000 },
+  update: { enabled: false, baseUrl: DEFAULT_UPDATE_BASE_URL, channel: 'latest', checkIntervalMs: 86_400_000 },
   window: { closeToTray: true },
   shortcuts: { globalToggle: false, accelerator: 'CommandOrControl+Shift+Space' },
-  browser: { enabled: true, tokenEnc: null, tokenPlain: false, port: 47823 },
+  browser: { enabled: true, tokenEnc: null, tokenPlain: false, port: 47823, confirmReveal: false },
 }
 
 /**
@@ -47,12 +63,16 @@ export class ConfigStore {
     try {
       if (!existsSync(this.file)) return structuredClone(DEFAULTS)
       const parsed = JSON.parse(readFileSync(this.file, 'utf8')) as Partial<AppConfig>
+      const update = { ...DEFAULTS.update, ...parsed.update }
+      // 迁移：老配置里 baseUrl 是空串（当年"仓库未就绪"时期的默认值）→ 回落到内置地址，
+      // 否则升级上来的用户永远拿到 UPDATE_DISABLED。用户手填的地址一律保留。
+      if (!update.baseUrl || !update.baseUrl.trim()) update.baseUrl = DEFAULT_UPDATE_BASE_URL
       return {
         ...structuredClone(DEFAULTS),
         ...parsed,
         session: { ...DEFAULTS.session, ...parsed.session },
         cli: { ...DEFAULTS.cli, ...parsed.cli },
-        update: { ...DEFAULTS.update, ...parsed.update },
+        update,
         window: { ...DEFAULTS.window, ...parsed.window },
         shortcuts: { ...DEFAULTS.shortcuts, ...parsed.shortcuts },
         browser: { ...DEFAULTS.browser, ...parsed.browser },

@@ -43,19 +43,12 @@ const st = useSettingsStore()
     </section>
 
     <section class="settings-group">
-      <h3>更新源</h3>
+      <h3>更新</h3>
       <label class="setting">
         <span>启用检查更新</span>
         <input type="checkbox" :checked="st.settings?.updateEnabled" @change="st.onUpdateEnabledChange" />
       </label>
-      <label class="setting wide">
-        <span>清单地址</span>
-        <input
-          v-model="st.updateBaseUrlDraft"
-          @change="st.onUpdateBaseUrlChange"
-          placeholder="https://…/releases/download/latest/"
-        />
-      </label>
+      <p class="hint-line">更新源已内置，无需填写。开启后启动 30 秒检查一次，之后每 24 小时一次。</p>
     </section>
 
     <section class="settings-group">
@@ -67,6 +60,19 @@ const st = useSettingsStore()
       <p class="hint-line">
         端口 {{ st.browser?.running ? st.browser.port : '—' }}
         {{ st.browser?.running ? '（运行中）' : '（未运行）' }}
+      </p>
+
+      <label class="setting">
+        <span>填充前在应用内确认</span>
+        <input
+          type="checkbox"
+          :checked="st.settings?.browserConfirmReveal"
+          @change="st.onConfirmRevealChange"
+        />
+      </label>
+      <p v-if="!st.settings?.browserConfirmReveal" class="warn">
+        关闭时（默认）点「填充」直接把密码发给浏览器，不再弹确认框。配对令牌因而成为唯一门槛：
+        任何拿到令牌的本机程序都能取到明文。只在你完全信任本机环境时保持关闭。
       </p>
 
       <div class="setting wide">

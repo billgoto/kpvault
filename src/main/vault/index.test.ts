@@ -2,7 +2,7 @@ import { mkdtempSync, existsSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { buildIndex, parseCsvLine } from './index'
+import { buildIndex, parseCsvLine, parseExportCsv } from './index'
 import { runCli } from '../cli/runner'
 
 const CLI = process.env['KEEPASSXC_CLI'] ?? 'D:/Portable/KeePassXC-2.8.0-x64/keepassxc-cli.exe'
@@ -54,9 +54,65 @@ describe.skipIf(!existsSync(CLI))('buildIndex（真实 CLI）', () => {
     const wrong = await runCli(CLI, ['show', '-s', db, `${rootName}/${entries[0].path}`], { stdin: [PW] })
     expect(wrong.code).not.toBe(0)
   }, 60_000)
+
+  it('URL 列真的进索引（浏览器域名匹配全靠它；漏读会表现为「已匹配 0」）', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'kpvault-url-'))
+    const db = join(dir, 'url.kdbx')
+    const created = await runCli(CLI, ['db-create', '-p', db], { stdin: [PW, PW] })
+    expect(created.code).toBe(0)
+
+    const added = await runCli(
+      CLI,
+      ['add', '-u', 'alice', '--url', 'https://github.com/login', '-p', db, 'gh'],
+      { stdin: [PW, 'entry-pw'] },
+    )
+    expect(added.code).toBe(0)
+
+    const { entries } = await buildIndex(CLI, db, Buffer.from(PW, 'utf8'))
+    expect(entries).toHaveLength(1)
+    expect(entries[0].url).toBe('https://github.com/login')
+  }, 60_000)
 })
 
 /** 索引不得携带密码（D4 同级断言） */
+/** 索引内容 */
+describe('parseExportCsv（纯函数，不需要真实 CLI）', () => {
+  const CSV = [
+    'Group,Title,Username,Password,URL,Notes',
+    '密码/work,GitHub,alice,secret-pw,https://github.com/login,note',
+    '密码,邮箱,bob,other-pw,mail.example.com,',
+    '密码/work/aws,云主机,,third-pw,,',
+  ].join('\n')
+
+  it('取 URL 列（v1.24：漏掉这一列会让浏览器「已匹配」永远是 0）', () => {
+    const { entries } = parseExportCsv(CSV)
+    expect(entries[0].url).toBe('https://github.com/login')
+    expect(entries[1].url).toBe('mail.example.com')
+  })
+
+  it('URL 为空时给 undefined，不是空串（与扩展侧 hostOf("") 的语义对齐）', () => {
+    const { entries } = parseExportCsv(CSV)
+    expect(entries[2].url).toBeUndefined()
+  })
+
+  it('密码列不进索引', () => {
+    const json = JSON.stringify(parseExportCsv(CSV).entries)
+    expect(json).not.toContain('secret-pw')
+    expect(json).not.toContain('other-pw')
+    expect(json).not.toContain('third-pw')
+  })
+
+  it('根组名照旧剥离，且 URL 里带逗号也能正确解析', () => {
+    const withComma = [
+      'Group,Title,Username,Password,URL,Notes',
+      '密码/work,x,u,p,"https://a.com/?q=1,2",',
+    ].join('\n')
+    const { entries } = parseExportCsv(withComma)
+    expect(entries[0].path).toBe('work/x')
+    expect(entries[0].url).toBe('https://a.com/?q=1,2')
+  })
+})
+
 describe('索引内容', () => {
   it('EntrySummary 不含 password 字段', async () => {
     if (!existsSync(CLI)) return

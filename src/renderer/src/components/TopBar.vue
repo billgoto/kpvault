@@ -38,7 +38,7 @@ const settings = useSettingsStore()
       class="version-btn"
       :class="{ available: settings.update.status === 'available' }"
       :disabled="ui.busy || !settings.update.enabled"
-      :title="settings.update.enabled ? '检查更新' : '未配置更新源'"
+      :title="settings.update.enabled ? '检查更新' : '更新检查未启用（到设置里打开）'"
       @click="settings.checkUpdate"
     >
       <span v-if="ui.action === 'update'" class="spinner xs" />

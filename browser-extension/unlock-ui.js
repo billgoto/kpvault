@@ -1,0 +1,125 @@
+/**
+ * 解锁界面的唯一实现。两处共用：
+ *   - `unlock.html`：页面浮层触发的**独立小窗口**（popup 打开时开窗会让它失焦关闭，所以页面场景必须开窗）；
+ *   - 扩展弹窗里的**整屏视图**（`#unlockView`），不与账号列表混排。
+ *
+ * 只负责"输入主密码 + 调 unlock"；解锁成功后要做什么由调用方决定。
+ */
+
+const KPUnlock = {
+  rpc(type, payload = {}) {
+    try {
+      const p = chrome.runtime.sendMessage({ scope: 'kpvault', type, payload })
+      return p && typeof p.then === 'function' ? p : Promise.resolve(null)
+    } catch {
+      return Promise.resolve({ ok: false, code: 'INTERNAL', message: '扩展上下文已失效' })
+    }
+  },
+
+  /**
+   * 渲染进 container。
+   * opts: { hint, allowCancel, onCancel, onUnlock(password) => Promise<{ok, message}> }
+   * 返回 { focus, setMessage }。
+   */
+  mount(container, opts = {}) {
+    container.textContent = ''
+
+    const wrap = document.createElement('div')
+    wrap.className = 'kp-unlock'
+
+    const title = document.createElement('div')
+    title.className = 'kp-unlock-title'
+    title.textContent = '解锁 KPVault'
+
+    const hint = document.createElement('div')
+    hint.className = 'kp-unlock-hint'
+    hint.textContent = opts.hint || ''
+
+    const pw = document.createElement('input')
+    pw.className = 'kp-unlock-pw'
+    pw.type = 'password'
+    pw.placeholder = '主密码'
+    pw.autocomplete = 'off'
+    pw.spellcheck = false
+
+    const row = document.createElement('div')
+    row.className = 'kp-unlock-row'
+    const go = document.createElement('button')
+    go.className = 'primary'
+    go.type = 'button'
+    go.textContent = '解锁'
+    const cancel = document.createElement('button')
+    cancel.className = 'kp-unlock-cancel hidden'
+    cancel.type = 'button'
+    cancel.textContent = '返回列表'
+    row.append(go, cancel)
+
+    const msg = document.createElement('div')
+    msg.className = 'kp-unlock-msg'
+
+    const note = document.createElement('div')
+    note.className = 'kp-unlock-note'
+    note.textContent =
+      '密码只发给 127.0.0.1 上的本机应用做一次解密，不写入浏览器存储、不出本机；解锁要跑一次 KDF。'
+
+    wrap.append(title, hint, pw, row, msg, note)
+    container.appendChild(wrap)
+
+    if (opts.allowCancel) {
+      cancel.classList.remove('hidden')
+      cancel.addEventListener('click', () => {
+        if (typeof opts.onCancel === 'function') opts.onCancel()
+      })
+    }
+
+    let busy = false
+
+    const submit = async () => {
+      if (busy) return
+      const password = pw.value
+      // 读完立刻清空，明文不在 DOM 里多留一帧
+      pw.value = ''
+      msg.textContent = ''
+      if (!password) {
+        msg.textContent = '请输入主密码'
+        pw.focus()
+        return
+      }
+
+      busy = true
+      go.disabled = true
+      go.textContent = '解锁中…'
+      try {
+        const r = await opts.onUnlock(password)
+        if (!r || !r.ok) {
+          msg.textContent = (r && r.message) || '解锁失败'
+          busy = false
+          go.disabled = false
+          go.textContent = '解锁'
+          pw.focus()
+        }
+        // 成功：保持"解锁中…"，由调用方负责切视图或关窗口
+      } catch (err) {
+        msg.textContent = String((err && err.message) || err)
+        busy = false
+        go.disabled = false
+        go.textContent = '解锁'
+      }
+    }
+
+    go.addEventListener('click', () => void submit())
+    pw.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') void submit()
+    })
+
+    // 窗口/视图刚出现就聚焦，省一次点击
+    setTimeout(() => pw.focus(), 30)
+
+    return {
+      focus: () => pw.focus(),
+      setMessage: (text) => {
+        msg.textContent = text || ''
+      },
+    }
+  },
+}

@@ -5,7 +5,7 @@ import { CH } from '../../shared/channels'
 import type {
   AppSettings, BrowserBridgeState, CliStatus, CreateRequest, EntrySummary, GroupRequest, MoveRequest,
   NewEntry, EntryPatch, MergeReport, ProgressEvent, RenameGroupRequest, SearchResult, SessionState,
-  SettingsPatch, SyncState, UpdateState, VaultTarget,
+  SettingsPatch, SyncState, UnlockResult, UpdateState, VaultTarget,
 } from '../../shared/types'
 import type { ConfigStore } from '../config/store'
 import type { SessionStore } from '../session/store'
@@ -22,7 +22,8 @@ import {
 } from '../vault/backup'
 import { mergeConflictCopy, type MergeOutcome } from '../sync/merge'
 import { checkForUpdate } from '../updater/check'
-import { makeToken, startBridge, type BridgeHandle } from '../browser/server'
+import { makeToken, hostOf, startBridge, type BridgeHandle, type IndexPayload } from '../browser/server'
+import { createHash } from 'node:crypto'
 import { runCli } from '../cli/runner'
 import { ERROR_MESSAGE } from '../cli/errors'
 import type { LockReason } from '../session/store'
@@ -98,8 +99,51 @@ export function registerIpc(ctx: IpcContext): void {
   // ---------- 写闸门（§4.3.6） ----------
 
   /** 读操作 / 写操作成功后刷新指纹 */
+  /**
+   * 索引版本号：扩展用它判断"要不要重拉全量"。
+   *
+   * 必须带一个**进程启动随机串**：光靠自增计数，重启应用后计数从 0 重来，
+   * 可能恰好撞上扩展缓存里的旧值（比如都是 5）→ 永远不重拉，列表停在旧数据上。
+   */
+  const revSalt = Math.random().toString(36).slice(2, 8)
+  let indexRev = 0
+
   const markFresh = (): void => {
     ctx.setFp(fingerprint(ctx.config.get().vaultPath ?? ''))
+    indexRev += 1
+  }
+
+  /** 换库（vaultPath 变了）就要让扩展作废旧缓存，所以 hash 只取路径、不含内容 */
+  const vaultHash = (): string => {
+    const p = ctx.config.get().vaultPath ?? ''
+    return p ? createHash('sha256').update(p).digest('hex').slice(0, 8) : 'none'
+  }
+
+  /**
+   * 只取「版本 + 库标识」。`hello` 用这个 —— 它被 popup 打开、tab 变化、浮层请求反复调用，
+   * 每次都构造整份索引（上千条 map + URL 解析）纯属浪费。
+   */
+  const indexMeta = (): { indexVersion: string; vaultHash: string } => ({
+    indexVersion: `${revSalt}.${indexRev}`,
+    vaultHash: vaultHash(),
+  })
+
+  /**
+   * 扩展缓存用的全量索引（**不含密码**）。
+   *
+   * `h`（host）由这里算：匹配规则（去 www、子域互含）只能有一份，
+   * 让扩展自己解析 URL 迟早会和主进程的 `matchEntries` 走偏，表现为角标 2 条、列表只显示 1 条。
+   */
+  const buildIndexPayload = (): IndexPayload => {
+    const entries = ctx.getEntries().map((e) => ({
+      p: e.path,
+      t: e.title,
+      u: e.username ?? '',
+      g: e.group ?? '',
+      h: hostOf(e.url ?? ''),
+    }))
+    const groups = [...new Set(entries.map((e) => e.g).filter(Boolean))].sort()
+    return { ...indexMeta(), entries, groups }
   }
 
   /**
@@ -355,10 +399,20 @@ export function registerIpc(ctx: IpcContext): void {
 
   // ---------- 解锁 / 锁定 ----------
 
-  handle(CH.vaultUnlock, async (_e, password: string) => {
+  /**
+   * 解锁的**唯一实现**（IPC 与浏览器桥共用）。
+   *
+   * 抽成函数不是为了少写几行：**失败节流必须唯一**。桥如果自己写一套解锁，
+   * 就等于给爆破开了一条旁路（令牌只在扩展里，但扩展页能被本机其他程序加载/调试）。
+   *
+   * `notifyRenderer`：浏览器桥触发时为 true —— 渲染进程不知道自己被解开了，
+   * 必须推一条 `vault:unlocked`，否则主界面还停在解锁页。
+   */
+  const unlockWithPassword = async (password: string, notifyRenderer = false): Promise<UnlockResult> => {
     const now = Date.now()
     if (now < ctx.throttle.until) {
-      return { ok: false, code: 'UNLOCK_THROTTLED', message: '尝试过于频繁，请稍候' }
+      const wait = Math.max(1, Math.ceil((ctx.throttle.until - now) / 1000))
+      return { ok: false, code: 'UNLOCK_THROTTLED', message: `尝试过于频繁，请 ${wait} 秒后再试` }
     }
 
     const cli = ctx.getCli()
@@ -392,7 +446,10 @@ export function registerIpc(ctx: IpcContext): void {
       const checkState = readCheckState(ctx.backupCheckFile)
       const backupAlarm = checkState && !checkState.ok ? checkState : undefined
 
-      return { ok: true, entries, kdf, ...(backupAlarm ? { backupAlarm } : {}) }
+      const result: UnlockResult = { ok: true, entries, kdf, ...(backupAlarm ? { backupAlarm } : {}) }
+      // 只在"别人替我解开"时才推：渲染进程自己发起的解锁已经从返回值拿到了同样的东西
+      if (notifyRenderer) ctx.getWebContents()?.send(CH.pushUnlocked, result)
+      return result
     } catch (err) {
       secret.fill(0)
       const code = err instanceof VaultError ? err.code : 'UNKNOWN_CLI_ERROR'
@@ -403,7 +460,9 @@ export function registerIpc(ctx: IpcContext): void {
       }
       return { ok: false, code, message: err instanceof VaultError ? err.message : ERROR_MESSAGE.UNKNOWN_CLI_ERROR }
     }
-  })
+  }
+
+  handle(CH.vaultUnlock, async (_e, password: string) => unlockWithPassword(password))
 
   handle(CH.vaultLock, () => {
     ctx.session.lock('manual')
@@ -580,6 +639,7 @@ export function registerIpc(ctx: IpcContext): void {
       globalAccelerator: cfg.shortcuts.accelerator,
       updateEnabled: cfg.update.enabled,
       updateBaseUrl: cfg.update.baseUrl,
+      browserConfirmReveal: cfg.browser.confirmReveal,
       cliPath: cfg.cli.path,
       vaultPath: cfg.vaultPath,
       appVersion: app.getVersion(),
@@ -613,6 +673,13 @@ export function registerIpc(ctx: IpcContext): void {
       const enabled = typeof patch.updateEnabled === 'boolean' ? patch.updateEnabled : cfg.update.enabled
       // 启用但没填地址 → 视为未启用，避免每次都请求空 URL
       ctx.config.patch({ update: { ...cfg.update, baseUrl, enabled: enabled && baseUrl.length > 0 } })
+    }
+
+    if (typeof patch.browserConfirmReveal === 'boolean') {
+      // 即时生效：confirmForBrowser 每次都读配置，不需要重启桥
+      ctx.config.patch({
+        browser: { ...ctx.config.get().browser, confirmReveal: patch.browserConfirmReveal },
+      })
     }
 
     return readSettings()
@@ -752,6 +819,15 @@ export function registerIpc(ctx: IpcContext): void {
     url?: string
     username?: string
   }): Promise<boolean> => {
+    // v1.22：默认直接放行（用户要求填充不再弹确认）。
+    // 这是一次**安全模型的放宽**：原来"人在环"是挡本机其他进程的最后一道，
+    // 现在令牌成了唯一门槛。想恢复人工确认就把设置里的开关勾上。
+    if (!ctx.config.get().browser.confirmReveal) {
+      // 日志只记站点与条目名，绝不记密码（§4.8 安全约束）
+      console.log('[browser] reveal 直接放行：%s → %s', hostOf(req.url ?? ''), req.title)
+      return true
+    }
+
     const wc = ctx.getWebContents()
     const win = wc ? BrowserWindow.fromWebContents(wc) : null
     const opts: Electron.MessageBoxOptions = {
@@ -794,6 +870,10 @@ export function registerIpc(ctx: IpcContext): void {
           version: app.getVersion(),
           isUnlocked: () => ctx.session.isUnlocked(),
           lock: () => ctx.session.lock('manual'),
+          // 解锁走与主界面完全相同的实现（含失败节流），并回推一次给渲染进程
+          unlock: (password: string) => unlockWithPassword(password, true),
+          getIndexMeta: indexMeta,
+          getIndex: buildIndexPayload,
           getEntries: () => ctx.getEntries(),
           revealPassword: revealForBrowser,
           saveLogin: saveForBrowser,

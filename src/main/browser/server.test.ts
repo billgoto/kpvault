@@ -55,6 +55,13 @@ describe('本地桥（鉴权与协议）', () => {
   let handle: BridgeHandle | null = null
   let lastConfirm: { kind: string; title: string } | null = null
   let unlocked = true
+  let unlockCalls = 0
+  let lastPassword = ''
+  /** 让测试决定 unlock 的结果：桥只负责透传，不解密也不判断密码 */
+  let unlockResult: { ok: boolean; code?: string; message?: string } = { ok: true }
+  /** 索引版本：测试里手动 bump，模拟"库变了" */
+  let indexRev = 0
+  let rev = 'rev1'
 
   async function boot(confirmResult = true): Promise<string> {
     handle = await startBridge(
@@ -64,6 +71,25 @@ describe('本地桥（鉴权与协议）', () => {
         lock: () => {
           unlocked = false
         },
+        unlock: async (password) => {
+          unlockCalls += 1
+          lastPassword = password
+          if (unlockResult.ok) unlocked = true
+          return unlockResult
+        },
+        getIndexMeta: () => ({ indexVersion: `${rev}-${indexRev}`, vaultHash: 'hash1' }),
+        getIndex: () => ({
+          indexVersion: `${rev}-${indexRev}`,
+          vaultHash: 'hash1',
+          entries: entries().map((e) => ({
+            p: e.path,
+            t: e.title,
+            u: e.username ?? '',
+            g: e.group ?? '',
+            h: e.url ? new URL(e.url).hostname : '',
+          })),
+          groups: ['work'],
+        }),
         getEntries: entries,
         revealPassword: async (path) => `pw-for-${path}`,
         saveLogin: async (input) => `浏览器/${input.title}`,
@@ -83,6 +109,9 @@ describe('本地桥（鉴权与协议）', () => {
     handle = null
     lastConfirm = null
     unlocked = true
+    unlockCalls = 0
+    lastPassword = ''
+    unlockResult = { ok: true }
   })
 
   function call(url: string, body: unknown, opts: { origin?: string; token?: string } = {}) {
@@ -225,5 +254,180 @@ describe('本地桥（鉴权与协议）', () => {
     const url = await boot()
     const res = await fetch(url, { method: 'OPTIONS', headers: { Origin: EXT_ORIGIN } })
     expect([200, 204]).toContain(res.status)
+  })
+
+  // ---- 扩展内解锁（v1.20） ----
+
+  it('锁定 + 正确主密码 → unlock 成功，随后 query 可用', async () => {
+    const url = await boot()
+    unlocked = false
+    const res = await call(url, { type: 'unlock', password: 'master-pw' }, { origin: EXT_ORIGIN, token: TEST_TOKEN })
+    const body = (await res.json()) as { ok: boolean; locked: boolean; password?: unknown }
+    expect(body.ok).toBe(true)
+    expect(body.locked).toBe(false)
+    expect(body.password).toBeUndefined() // 响应里绝不带密码
+    expect(lastPassword).toBe('master-pw')
+
+    const q = await call(url, { type: 'query', url: 'https://github.com' }, { origin: EXT_ORIGIN, token: TEST_TOKEN })
+    const qb = (await q.json()) as { ok: boolean; items: unknown[] }
+    expect(qb.ok).toBe(true)
+    expect(qb.items).toHaveLength(1)
+  })
+
+  it('主密码错误：把实现的错误码原样透出，且保持锁定', async () => {
+    const url = await boot()
+    unlocked = false
+    unlockResult = { ok: false, code: 'INVALID_PASSWORD', message: '密码错误' }
+    const res = await call(url, { type: 'unlock', password: 'wrong' }, { origin: EXT_ORIGIN, token: TEST_TOKEN })
+    const body = (await res.json()) as { ok: boolean; code: string }
+    expect(body.ok).toBe(false)
+    expect(body.code).toBe('INVALID_PASSWORD')
+    expect(unlocked).toBe(false)
+  })
+
+  it('节流中：UNLOCK_THROTTLED 原样返回（桥不自己发明一条旁路）', async () => {
+    const url = await boot()
+    unlocked = false
+    unlockResult = { ok: false, code: 'UNLOCK_THROTTLED', message: '尝试过于频繁，请 4 秒后再试' }
+    const res = await call(url, { type: 'unlock', password: 'x' }, { origin: EXT_ORIGIN, token: TEST_TOKEN })
+    const body = (await res.json()) as { ok: boolean; code: string; message: string }
+    expect(body.code).toBe('UNLOCK_THROTTLED')
+    expect(body.message).toContain('4 秒')
+  })
+
+  it('空密码 → BAD_BODY，且根本不调用实现（省一次 KDF）', async () => {
+    const url = await boot()
+    unlocked = false
+    const res = await call(url, { type: 'unlock', password: '' }, { origin: EXT_ORIGIN, token: TEST_TOKEN })
+    const body = (await res.json()) as { ok: boolean; code: string }
+    expect(body.code).toBe('BAD_BODY')
+    expect(unlockCalls).toBe(0)
+  })
+
+  it('已解锁时 unlock 直接返回，不重复解密', async () => {
+    const url = await boot()
+    const res = await call(url, { type: 'unlock', password: 'whatever' }, { origin: EXT_ORIGIN, token: TEST_TOKEN })
+    const body = (await res.json()) as { ok: boolean; already?: boolean }
+    expect(body.ok).toBe(true)
+    expect(body.already).toBe(true)
+    expect(unlockCalls).toBe(0)
+  })
+
+  it('unlock 也要求令牌：没有令牌连解锁都不给', async () => {
+    const url = await boot()
+    unlocked = false
+    const res = await call(url, { type: 'unlock', password: 'master-pw' }, { origin: EXT_ORIGIN })
+    expect(res.status).toBe(401)
+    expect(unlockCalls).toBe(0)
+  })
+
+  // ---- 扩展缓存（v1.21：index + hello 版本） ----
+
+  it('hello 带 indexVersion / vaultHash，扩展靠它做 lazy sync', async () => {
+    const url = await boot()
+    const res = await call(url, { type: 'hello' }, { origin: EXT_ORIGIN, token: TEST_TOKEN })
+    const body = (await res.json()) as {
+      ok: boolean
+      version: string
+      indexVersion: string
+      vaultHash: string
+      locked: boolean
+    }
+    expect(body.ok).toBe(true)
+    expect(body.version).toBe('0.1.0') // app 版本，不能和索引版本混用
+    expect(body.indexVersion).toBe('rev1-0')
+    expect(body.vaultHash).toBe('hash1')
+    expect(body.locked).toBe(false)
+  })
+
+  it('index 返回不含密码的全量索引（含主进程算好的 host）', async () => {
+    const url = await boot()
+    const res = await call(url, { type: 'index' }, { origin: EXT_ORIGIN, token: TEST_TOKEN })
+    const body = (await res.json()) as {
+      ok: boolean
+      indexVersion: string
+      vaultHash: string
+      entries: Array<Record<string, unknown>>
+      groups: string[]
+    }
+    expect(body.ok).toBe(true)
+    expect(body.entries).toHaveLength(3)
+    expect(body.groups).toEqual(['work'])
+    const github = body.entries.find((e) => e['p'] === 'work/github')!
+    expect(github).toEqual({ p: 'work/github', t: 'GitHub', u: 'alice', g: 'work', h: 'github.com' })
+    // 整份索引里不许出现任何密码字段
+    expect(JSON.stringify(body)).not.toContain('password')
+  })
+
+  it('未解锁时 index 返回 LOCKED（扩展保留旧缓存）', async () => {
+    const url = await boot()
+    unlocked = false
+    const res = await call(url, { type: 'index' }, { origin: EXT_ORIGIN, token: TEST_TOKEN })
+    const body = (await res.json()) as { ok: boolean; code: string }
+    expect(body.ok).toBe(false)
+    expect(body.code).toBe('LOCKED')
+  })
+
+  it('库变化后 indexVersion 跟着变（缓存据此重拉）', async () => {
+    const url = await boot()
+    const before = (await (
+      await call(url, { type: 'hello' }, { origin: EXT_ORIGIN, token: TEST_TOKEN })
+    ).json()) as { indexVersion: string }
+
+    indexRev += 1
+    const after = (await (
+      await call(url, { type: 'hello' }, { origin: EXT_ORIGIN, token: TEST_TOKEN })
+    ).json()) as { indexVersion: string }
+
+    expect(after.indexVersion).not.toBe(before.indexVersion)
+  })
+
+  // ---- 保存气泡（v1.21：saveCheck） ----
+
+  it('saveCheck：同站点同用户名 → exists=true 并给出 path', async () => {
+    const url = await boot()
+    const res = await call(
+      url,
+      { type: 'saveCheck', url: 'https://github.com/login', username: 'alice' },
+      { origin: EXT_ORIGIN, token: TEST_TOKEN },
+    )
+    const body = (await res.json()) as { ok: boolean; exists: boolean; path: string }
+    expect(body.ok).toBe(true)
+    expect(body.exists).toBe(true)
+    expect(body.path).toBe('work/github')
+  })
+
+  it('saveCheck：新用户名 → exists=false（气泡显示"保存新账号"）', async () => {
+    const url = await boot()
+    const res = await call(
+      url,
+      { type: 'saveCheck', url: 'https://github.com/login', username: 'bob' },
+      { origin: EXT_ORIGIN, token: TEST_TOKEN },
+    )
+    const body = (await res.json()) as { ok: boolean; exists: boolean }
+    expect(body.ok).toBe(true)
+    expect(body.exists).toBe(false)
+  })
+
+  it('saveCheck：只比对用户名，不读密码（不弹确认框）', async () => {
+    const url = await boot()
+    await call(
+      url,
+      { type: 'saveCheck', url: 'https://github.com/login', username: 'alice' },
+      { origin: EXT_ORIGIN, token: TEST_TOKEN },
+    )
+    expect(lastConfirm).toBeNull()
+  })
+
+  it('saveCheck：锁定态直接拒绝', async () => {
+    const url = await boot()
+    unlocked = false
+    const res = await call(
+      url,
+      { type: 'saveCheck', url: 'https://github.com', username: 'alice' },
+      { origin: EXT_ORIGIN, token: TEST_TOKEN },
+    )
+    const body = (await res.json()) as { ok: boolean; code: string }
+    expect(body.code).toBe('LOCKED')
   })
 })

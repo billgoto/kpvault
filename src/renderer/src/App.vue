@@ -19,6 +19,7 @@ const settings = useSettingsStore()
 useGlobalKeys()
 
 let unsubscribe: (() => void) | null = null
+let unsubscribeUnlocked: (() => void) | null = null
 let unsubscribeProgress: (() => void) | null = null
 let unsubscribeSync: (() => void) | null = null
 let unsubscribeUpdate: (() => void) | null = null
@@ -31,6 +32,8 @@ onMounted(async () => {
   session.unlocked = st.unlocked
 
   unsubscribe = window.api.vault.onLocked(() => session.clearLocalView())
+  // 浏览器扩展里敲主密码解锁：主进程推过来，界面跟着进门（否则看起来还锁着）
+  unsubscribeUnlocked = window.api.vault.onUnlocked((r) => session.applyExternalUnlock(r))
   unsubscribeProgress = window.api.vault.onProgress((e) => {
     ui.progress = e
   })
@@ -52,6 +55,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   unsubscribe?.()
+  unsubscribeUnlocked?.()
   unsubscribeProgress?.()
   unsubscribeSync?.()
   unsubscribeUpdate?.()

@@ -1,0 +1,66 @@
+.kp-unlock {
+  font: 13px/1.5 system-ui, -apple-system, 'Microsoft YaHei', sans-serif;
+  color: #e6e8ee;
+}
+.kp-unlock .hidden {
+  display: none !important;
+}
+.kp-unlock-title {
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.kp-unlock-hint {
+  font-size: 12px;
+  color: #8b93a7;
+  margin-bottom: 8px;
+  white-space: pre-wrap;
+}
+.kp-unlock-pw {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 7px 9px;
+  font: inherit;
+  color: inherit;
+  background: #0e1015;
+  border: 1px solid #2a2f3a;
+  border-radius: 7px;
+}
+.kp-unlock-row {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+.kp-unlock-row button {
+  font: inherit;
+  font-size: 12px;
+  color: inherit;
+  background: #1a1d25;
+  border: 1px solid #2a2f3a;
+  border-radius: 7px;
+  padding: 6px 12px;
+  cursor: pointer;
+}
+.kp-unlock-row button:hover:not(:disabled) {
+  border-color: #4f8cff;
+}
+.kp-unlock-row button.primary {
+  background: #1d2a45;
+  border-color: #4f8cff;
+}
+.kp-unlock-row button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.kp-unlock-msg {
+  font-size: 12px;
+  color: #ff8b8b;
+  margin-top: 6px;
+  white-space: pre-wrap;
+}
+.kp-unlock-note {
+  font-size: 11px;
+  color: #6f7789;
+  margin-top: 8px;
+  line-height: 1.5;
+}

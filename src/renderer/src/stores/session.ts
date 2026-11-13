@@ -2,7 +2,7 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { useEntryStore } from './entry'
 import { useUiStore } from './ui'
-import type { BackupCheckState, CliStatus, VaultTarget } from '../../../shared/types'
+import type { BackupCheckState, CliStatus, UnlockResult, VaultTarget } from '../../../shared/types'
 
 /**
  * 会话域：CLI 探测、目标库、建库与解锁。
@@ -193,6 +193,23 @@ export const useSessionStore = defineStore('session', () => {
     await window.api.vault.lock()
   }
 
+  /**
+   * 浏览器扩展里敲主密码解锁成功后的推送处理。
+   *
+   * 与本窗口 `unlock()` 的成功分支保持同一套副作用：条目、KDF 提醒、备份警报。
+   * 少了这一步，库里已经解开、界面却还停在解锁页 —— 用户会再输一次密码（白跑一次 KDF）。
+   */
+  function applyExternalUnlock(r: UnlockResult): void {
+    if (!r.ok) return
+    entry.setEntries(r.entries ?? [])
+    unlocked.value = true
+    backupAlarm.value = r.backupAlarm ?? null
+    password.value = ''
+    confirmPassword.value = ''
+    createPath.value = ''
+    if (r.kdf?.weak) kdfWarning.value = `KDF 强度偏低：${r.kdf.raw}（建议在 KeePassXC GUI 里改为 Argon2id）`
+  }
+
   /** 锁定时必须清空内存视图，不能只盖一层遮罩（§3.2 / D5） */
   function clearLocalView(): void {
     entry.setEntries([])
@@ -235,6 +252,7 @@ export const useSessionStore = defineStore('session', () => {
     openExisting,
     unlock,
     lock,
+    applyExternalUnlock,
     clearLocalView,
     cancelCreate,
   }

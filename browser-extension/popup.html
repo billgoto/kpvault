@@ -2,21 +2,31 @@
 <html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
+    <link rel="stylesheet" href="unlock.css" />
     <style>
       :root {
         color-scheme: dark;
       }
+      * {
+        box-sizing: border-box;
+      }
       body {
-        width: 320px;
+        width: 340px;
         margin: 0;
-        padding: 12px;
+        padding: 10px 12px 12px;
         background: #111318;
         color: #e6e8ee;
-        font: 13px/1.6 system-ui, 'Microsoft YaHei', sans-serif;
+        font: 13px/1.5 system-ui, 'Microsoft YaHei', sans-serif;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
       }
       h1 {
         font-size: 13px;
-        margin: 0 0 8px;
+        margin: 0;
         font-weight: 600;
       }
       .muted {
@@ -34,7 +44,6 @@
       }
       input {
         width: 100%;
-        box-sizing: border-box;
         padding: 7px 9px;
         font: inherit;
         color: inherit;
@@ -48,7 +57,7 @@
         background: #1a1d25;
         border: 1px solid #2a2f3a;
         border-radius: 7px;
-        padding: 6px 10px;
+        padding: 5px 9px;
         cursor: pointer;
       }
       button:hover:not(:disabled) {
@@ -62,42 +71,126 @@
         background: #1d2a45;
         border-color: #4f8cff;
       }
+      button.link {
+        background: none;
+        border: none;
+        padding: 0;
+        color: #8b93a7;
+        font-size: 12px;
+      }
+      button.link:hover {
+        color: #4f8cff;
+        border: none;
+      }
       .row {
         display: flex;
         gap: 6px;
         margin-top: 8px;
       }
+      .hidden {
+        display: none !important;
+      }
+      #status {
+        margin: 6px 0 8px;
+      }
+      /* 搜索 */
+      #search {
+        margin-bottom: 8px;
+      }
+      /* tab 条 */
+      .tabs {
+        display: flex;
+        gap: 4px;
+        border-bottom: 1px solid #2a2f3a;
+        margin-bottom: 6px;
+      }
+      .tabs button {
+        flex: 1;
+        border: none;
+        background: none;
+        border-bottom: 2px solid transparent;
+        border-radius: 0;
+        padding: 6px 2px;
+        color: #8b93a7;
+        font-size: 12px;
+      }
+      .tabs button.on {
+        color: #e6e8ee;
+        border-bottom-color: #4f8cff;
+      }
+      .tabs em {
+        font-style: normal;
+        color: #4f8cff;
+        margin-left: 2px;
+      }
+      /* 列表 */
+      #list {
+        max-height: 330px;
+        overflow-y: auto;
+        margin-bottom: 4px;
+      }
+      .group-head {
+        font-size: 11px;
+        color: #6f7789;
+        margin: 8px 0 2px;
+        padding-left: 2px;
+      }
       .item {
         display: flex;
         align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        padding: 7px 9px;
-        margin-top: 6px;
-        border: 1px solid #2a2f3a;
+        gap: 6px;
+        padding: 6px 4px;
         border-radius: 7px;
       }
-      .item .title {
+      .item:hover {
+        background: #1a1d25;
+      }
+      .item .body {
+        flex: 1;
         min-width: 0;
+        cursor: pointer;
+      }
+      .item .name {
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
       }
-      .item .user {
+      .item .sub {
         color: #8b93a7;
         font-size: 11px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
       }
-      .hidden {
-        display: none;
+      .star {
+        background: none;
+        border: none;
+        padding: 2px 4px;
+        color: #4a5162;
+        font-size: 13px;
+        line-height: 1;
+      }
+      .star.on {
+        color: #f0c14b;
+      }
+      .empty {
+        padding: 18px 4px;
+        text-align: center;
+        color: #8b93a7;
+        font-size: 12px;
       }
     </style>
   </head>
   <body>
-    <h1>KPVault 填充</h1>
+    <header>
+      <h1>KPVault</h1>
+      <button class="link" id="repair" title="重新粘贴配对令牌">重新配对</button>
+    </header>
 
     <div id="status" class="muted">正在连接…</div>
     <div id="error" class="err"></div>
 
+    <!-- 未配对 -->
     <div id="pair" class="hidden">
       <p class="muted" id="pairHint">
         把 KPVault「设置 → 浏览器填充」里的令牌粘贴到这里（64 个字符，无空格）。
@@ -107,24 +200,33 @@
         <button class="primary" id="saveToken">保存并连接</button>
         <button id="cancelPair" class="hidden">返回</button>
       </div>
-      <p class="muted">
-        端口 <input id="port" style="width: 80px" value="47823" />
-      </p>
+      <p class="muted">端口 <input id="port" style="width: 80px" value="47823" /></p>
     </div>
 
-    <div id="main" class="hidden">
-      <div id="matches"></div>
-      <div class="row">
-        <button id="refresh">刷新</button>
-        <button id="save">保存当前登录</button>
-        <button id="repair">重新配对</button>
+    <!-- 解锁：整屏视图，不与账号列表混排（v1.28） -->
+    <div id="unlockView" class="hidden"></div>
+
+    <!-- 已配对：列表 + 搜索 + tab -->
+    <div id="browser" class="hidden">
+      <input id="search" placeholder="搜索名称 / 用户名 / 域名 / 分组" spellcheck="false" />
+
+      <div class="tabs" id="tabs">
+        <button data-tab="matched">已匹配<em id="nMatched"></em></button>
+        <button data-tab="all">全部</button>
+        <button data-tab="fav">收藏</button>
+        <button data-tab="recent">最近</button>
       </div>
-      <p class="muted" id="hint">
-        填密码时 KPVault 会弹窗让你确认一次——这是故意的，本机任何程序都能访问这个端口，
-        只有你点过的那一次才会把明文发出来。
-      </p>
+
+      <div id="list"></div>
+
+      <div class="row">
+        <button id="sync">刷新列表</button>
+      </div>
+      <p class="muted" id="cacheMeta" style="margin: 6px 0 0"></p>
     </div>
 
+    <script src="common.js"></script>
+    <script src="unlock-ui.js"></script>
     <script src="popup.js"></script>
   </body>
 </html>

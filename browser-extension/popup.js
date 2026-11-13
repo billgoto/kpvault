@@ -1,39 +1,54 @@
-/** 扩展弹窗：配对 + 查询候选 + 填充/保存 */
+/**
+ * 扩展弹窗：配对 / 解锁 / 列表（已匹配·全部·收藏·最近）+ 搜索 + 填充。
+ *
+ * 列表数据**全部来自本地缓存**（`chrome.storage.local` 的 `cache`），打开即渲染，
+ * 不依赖桥是否在线；只有"点条目填充"才走 `reveal`（应用内确认后拿明文）。
+ */
 
 const $ = (id) => document.getElementById(id)
+const DEFAULTS = { port: 47823, token: '', cache: null, favs: [], recent: [] }
+const MAX_RENDER = 300
+const MAX_RECENT = 30
 
-const DEFAULTS = { port: 47823, token: '' }
+/** 缓存与偏好（收藏/最近） */
+const store = { cache: null, favs: [], recent: [] }
+/**
+ * 视图状态：不放 storage，popup 关掉就重置。
+ * `locked` 只影响"解锁条显示与否 + 状态文案"，**不影响列表渲染** ——
+ * 缓存是元数据（标题/用户名/域名，不含密码），锁定时照常可查，取密码那一步才拦。
+ */
+const view = { tab: 'matched', query: '', tabId: null, url: '', host: '', locked: true }
 
-async function getConfig() {
-  const s = await chrome.storage.local.get(DEFAULTS)
-  return { port: Number(s.port) || DEFAULTS.port, token: String(s.token || '') }
+/**
+ * 因未解锁而中断的那次填充。解锁成功后自动接着填，
+ * 省得用户"点填充 → 输密码 → 再点一次填充"。
+ */
+let pendingEntry = null
+
+function getConfig() {
+  return chrome.storage.local.get(DEFAULTS).then((s) => ({
+    port: Number(s.port) || DEFAULTS.port,
+    token: String(s.token || ''),
+  }))
 }
 
-async function rpc(type, payload = {}) {
+function rpc(type, payload = {}) {
   return chrome.runtime.sendMessage({ scope: 'kpvault', type, payload })
-}
-
-async function activeTab() {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
-  return tab
-}
-
-async function pageMessage(tabId, action, payload) {
-  try {
-    return await chrome.tabs.sendMessage(tabId, { scope: 'kpvault-page', action, payload })
-  } catch {
-    return { ok: false, message: '当前页面不支持（刷新一下页面再试）' }
-  }
 }
 
 function showError(msg) {
   $('error').textContent = msg || ''
 }
 
-/** 切到配对界面；`fromMain` 为真时显示「返回」，并预填当前令牌方便核对 */
+function setStatus(text, cls = 'muted') {
+  const el = $('status')
+  el.textContent = text
+  el.className = cls
+}
+
 function showPair(message, fromMain) {
-  $('main').classList.add('hidden')
   $('pair').classList.remove('hidden')
+  $('browser').classList.add('hidden')
   $('cancelPair').classList.toggle('hidden', !fromMain)
   if (message) {
     $('pairHint').textContent = message
@@ -44,111 +59,391 @@ function showPair(message, fromMain) {
   })
 }
 
-function showMain() {
+function showBrowser() {
   $('pair').classList.add('hidden')
-  $('main').classList.remove('hidden')
+  $('browser').classList.remove('hidden')
 }
 
-function renderStatus(state) {
-  if (!state || state.ok === false) {
-    $('status').textContent = '未连接'
-    $('status').className = 'err'
-    showError(state?.message || '')
+/**
+ * 解锁是**独立的一屏**（v1.28）：显示时列表整体让位，不再挤在列表上方。
+ * 视图本身由共享的 `KPUnlock` 渲染，和页面浮层弹出的独立解锁窗口用同一份实现。
+ */
+function showUnlockView(on, opts = {}) {
+  $('unlockView').classList.toggle('hidden', !on)
+  $('browser').classList.toggle('hidden', on)
+  if (!on) {
+    $('unlockView').textContent = ''
     return
   }
-  $('status').className = state.locked ? 'muted' : 'ok'
-  $('status').textContent = state.locked
-    ? '已连接，但 KPVault 处于锁定状态（请先在应用里解锁）'
-    : `已连接 KPVault ${state.version || ''}`
+  KPUnlock.mount($('unlockView'), {
+    hint: opts.hint || '',
+    allowCancel: Boolean(opts.allowCancel),
+    onCancel: () => showUnlockView(false),
+    onUnlock: (password) => handleUnlock(password),
+  })
 }
 
-async function paintMatches(items) {
-  const box = $('matches')
+/** 解锁成功后：拉一份最新缓存 → 回列表 → 若刚才有被中断的填充，接着做完 */
+async function handleUnlock(password) {
+  const r = await rpc('unlock', { password })
+  if (!r?.ok) return r
+
+  // autoUnlockView:false —— 别再弹一次解锁界面（极端情况下刚解开又空闲锁定）
+  await doSync(true, { autoUnlockView: false })
+  showUnlockView(false)
+
+  if (pendingEntry) {
+    const entry = pendingEntry
+    pendingEntry = null
+    await fillEntry(entry)
+  }
+  return { ok: true }
+}
+
+async function loadStore() {
+  const s = await chrome.storage.local.get({ cache: null, favs: [], recent: [] })
+  store.cache = s.cache || null
+  store.favs = s.favs || []
+  store.recent = s.recent || []
+}
+
+/* ---------------- 列表 ---------------- */
+
+function textForEmpty() {
+  if (view.query.trim()) return '没有匹配的条目'
+  if (view.tab === 'matched') {
+    if (!view.host) return '当前页面不是普通网页'
+    const all = (store.cache && store.cache.entries) || []
+    const withHost = all.filter((e) => e.h).length
+    // 全库都没网址 → 不是"这个站点没有"，是数据缺 URL，得说清楚
+    if (all.length > 0 && withHost === 0) {
+      return '库里的条目都没有填「网址」，所以无法按域名匹配。在 KeePassXC 里给条目补上 URL 即可'
+    }
+    return '这个站点没有匹配的条目'
+  }
+  if (view.tab === 'fav') return '还没有收藏（点条目左侧的 ★）'
+  if (view.tab === 'recent') return '还没有使用记录'
+  return '库里没有条目'
+}
+
+function currentEntries() {
+  const all = (store.cache && store.cache.entries) || []
+  const q = view.query.trim().toLowerCase()
+  let list
+
+  if (view.tab === 'matched') {
+    list = all.filter((e) => KP.hostMatches(e.h, view.host))
+    list = KP.sortForList(list)
+  } else if (view.tab === 'fav') {
+    list = KP.byPaths(all, store.favs)
+  } else if (view.tab === 'recent') {
+    const order = new Map(store.recent.map((r, i) => [r.p, i]))
+    list = all.filter((e) => order.has(e.p)).sort((a, b) => order.get(a.p) - order.get(b.p))
+  } else {
+    list = KP.sortForList(all)
+  }
+
+  if (q) {
+    list = list.filter((e) => `${e.t} ${e.u} ${e.h} ${e.g}`.toLowerCase().includes(q))
+  }
+  return list
+}
+
+function emptyBox(text) {
+  const p = document.createElement('div')
+  p.className = 'empty'
+  p.textContent = text
+  return p
+}
+
+function groupHead(text) {
+  const d = document.createElement('div')
+  d.className = 'group-head'
+  d.textContent = text
+  return d
+}
+
+function itemRow(e) {
+  const row = document.createElement('div')
+  row.className = 'item'
+
+  const starred = store.favs.includes(e.p)
+  const star = document.createElement('button')
+  star.className = 'star' + (starred ? ' on' : '')
+  star.textContent = '★'
+  star.title = starred ? '取消收藏' : '收藏'
+  star.addEventListener('click', (ev) => {
+    ev.stopPropagation()
+    void toggleFav(e.p)
+  })
+
+  const body = document.createElement('div')
+  body.className = 'body'
+  const name = document.createElement('div')
+  name.className = 'name'
+  name.textContent = e.t || '(无标题)'
+  const sub = document.createElement('div')
+  sub.className = 'sub'
+  sub.textContent = [e.u, e.h].filter(Boolean).join(' · ') || '(无用户名)'
+  body.append(name, sub)
+  body.addEventListener('click', () => void fillEntry(e))
+
+  row.append(star, body)
+  return row
+}
+
+function renderMeta() {
+  const el = $('cacheMeta')
+  if (!store.cache) {
+    el.textContent = view.locked ? '已锁定 · 尚未缓存任何条目' : '尚未缓存任何条目'
+    return
+  }
+  const when = new Date(store.cache.syncedAt).toLocaleString()
+  const lock = view.locked ? '已锁定 · ' : ''
+  el.textContent = `${lock}缓存 ${store.cache.entries.length} 条 · 更新于 ${when}`
+}
+
+function render() {
+  // 锁定也照常渲染列表：缓存只有标题/用户名/域名，**不含密码**。
+  // 真正的门槛放在"取密码"那一步（reveal 在未解锁时返回 LOCKED）。
+  $('search').classList.remove('hidden')
+  $('tabs').classList.remove('hidden')
+
+  const all = (store.cache && store.cache.entries) || []
+  $('nMatched').textContent = view.host ? String(KP.matchEntries(all, view.url).length) : ''
+
+  for (const btn of document.querySelectorAll('.tabs button')) {
+    btn.classList.toggle('on', btn.dataset.tab === view.tab)
+  }
+
+  const box = $('list')
   box.textContent = ''
-  if (!items || items.length === 0) {
-    const p = document.createElement('p')
-    p.className = 'muted'
-    p.textContent = '这个站点没有匹配的条目。'
-    box.appendChild(p)
+
+  if (!store.cache) {
+    box.appendChild(emptyBox('还没有缓存。解锁 KPVault 后点「刷新缓存」。'))
+    renderMeta()
     return
   }
-  const tab = await activeTab()
-  for (const it of items) {
-    const row = document.createElement('div')
-    row.className = 'item'
 
-    const left = document.createElement('div')
-    left.className = 'title'
-    const t = document.createElement('div')
-    t.textContent = it.title
-    const u = document.createElement('div')
-    u.className = 'user'
-    u.textContent = it.username || '(无用户名)'
-    left.append(t, u)
+  const entries = currentEntries()
+  if (entries.length === 0) {
+    box.appendChild(emptyBox(textForEmpty()))
+    renderMeta()
+    return
+  }
 
-    const btn = document.createElement('button')
-    btn.className = 'primary'
-    btn.textContent = '填充'
-    btn.addEventListener('click', async () => {
-      btn.disabled = true
-      btn.textContent = '等待确认…'
-      showError('')
-      const r = await rpc('reveal', { path: it.path, url: tab?.url ?? '' })
-      btn.disabled = false
-      btn.textContent = '填充'
-      if (!r?.ok) {
-        showError(r?.message || '获取密码失败')
-        return
+  const shown = entries.slice(0, MAX_RENDER)
+  // 只有「全部」且没搜索时才按分组分段呈现，搜索结果平铺更好扫
+  const grouped = view.tab === 'all' && !view.query.trim()
+  let lastGroup = null
+  for (const e of shown) {
+    if (grouped) {
+      const g = e.g || '（未分组）'
+      if (g !== lastGroup) {
+        box.appendChild(groupHead(g))
+        lastGroup = g
       }
-      const filled = await pageMessage(tab.id, 'fill', {
-        username: r.username || it.username,
-        password: r.password,
-      })
-      if (!filled?.ok) showError(filled?.message || '填充失败')
-      else window.close()
-    })
+    }
+    box.appendChild(itemRow(e))
+  }
+  if (entries.length > shown.length) {
+    box.appendChild(emptyBox(`还有 ${entries.length - shown.length} 条，用搜索缩小范围`))
+  }
+  renderMeta()
+}
 
-    row.append(left, btn)
-    box.appendChild(row)
+/* ---------------- 动作 ---------------- */
+
+/** 给错误提示用的页面标识：让人一眼看出是哪个页面，而不是干巴巴一句"不支持" */
+function pageLabel(url) {
+  try {
+    const u = new URL(url)
+    const host = u.host || u.href
+    return /^https?:$/.test(u.protocol) ? host : `${u.protocol}//${host}`
+  } catch {
+    return url || '未知页面'
   }
 }
 
-async function refresh() {
+async function fillEntry(e) {
   showError('')
-  const tab = await activeTab()
-  if (!tab?.url || !/^https?:/i.test(tab.url)) {
-    $('status').textContent = '当前页面不是普通网页'
-    return
-  }
-  const hello = await rpc('hello')
-  if (!hello?.ok && (hello?.code === 'BAD_TOKEN' || hello?.code === 'NO_TOKEN')) {
-    // 令牌失效 → 立刻给出重新输入的入口，而不是停在"未连接"
-    showPair(hello.message || '令牌不匹配，请重新粘贴')
-    return
-  }
-  renderStatus(hello)
-  if (!hello?.ok) return
 
-  const q = await rpc('query', { url: tab.url })
-  if (!q?.ok) {
-    showError(q?.message || '查询失败')
+  // 重新取一次当前 tab：init 时的快照可能已经过期；而且 popup 首帧时
+  // activeTab 的授权可能还没落地，那时拿到的 url 是空串（表现为"页面不支持填充"）
+  let tab = null
+  try {
+    const [t] = await chrome.tabs.query({ active: true, currentWindow: true })
+    tab = t ?? null
+  } catch {
+    tab = null
+  }
+  if (!tab?.id) {
+    showError('没有取到当前标签页，关掉弹窗重开一次')
     return
   }
-  await paintMatches(q.items)
+
+  const url = tab.url || ''
+  if (url !== view.url) {
+    view.url = url
+    view.host = KP.pageHost(url)
+  }
+  view.tabId = tab.id
+
+  if (!/^https?:/i.test(url)) {
+    // chrome:// 、edge:// 、about: 、以及未勾选「允许访问文件网址」时的 file://
+    showError(`当前页不是普通网页（${pageLabel(url)}），无法填充。请到登录页再用`)
+    return
+  }
+
+  // 先探一下页面脚本在不在：比"reveal 把密码取出来才发现填不进去"更早也更准
+  let probe = null
+  try {
+    probe = await chrome.tabs.sendMessage(tab.id, { scope: 'kpvault-page', action: 'probe' })
+  } catch {
+    showError(`页面脚本没连上（${pageLabel(url)}）：刷新这个页面后重试`)
+    return
+  }
+  if (!probe?.ok) {
+    showError('页面脚本无响应，刷新这个页面后重试')
+    return
+  }
+  if (!probe.hasPassword) {
+    showError(`这个页面没有可填的密码框（${pageLabel(url)}）`)
+    return
+  }
+
+  const r = await rpc('reveal', { path: e.p, url })
+  if (!r?.ok) {
+    if (r?.code === 'LOCKED') {
+      // 记下这次要填的，解锁成功后 handleUnlock 会自动续填
+      pendingEntry = e
+      view.locked = true
+      showUnlockView(true, {
+        hint: `解锁后自动填入「${e.t || '该账号'}」`,
+        allowCancel: Boolean(store.cache),
+      })
+      return
+    }
+    showError(r?.message || '获取密码失败')
+    return
+  }
+
+  let res
+  try {
+    res = await chrome.tabs.sendMessage(tab.id, {
+      scope: 'kpvault-page',
+      action: 'fill',
+      payload: { username: r.username || e.u, password: r.password },
+    })
+  } catch {
+    showError('往页面填的时候连接断了：刷新页面后重试')
+    return
+  }
+  if (!res?.ok) {
+    showError(res?.message || '填充失败')
+    return
+  }
+  await pushRecent(e.p)
+  window.close()
 }
+
+async function toggleFav(path) {
+  const s = await chrome.storage.local.get({ favs: [] })
+  const set = new Set(s.favs || [])
+  if (set.has(path)) set.delete(path)
+  else set.add(path)
+  const favs = [...set]
+  await chrome.storage.local.set({ favs })
+  store.favs = favs
+  render()
+}
+
+async function pushRecent(path) {
+  const s = await chrome.storage.local.get({ recent: [] })
+  const list = (s.recent || []).filter((r) => r && r.p !== path)
+  list.unshift({ p: path, at: Date.now() })
+  await chrome.storage.local.set({ recent: list.slice(0, MAX_RECENT) })
+}
+
+/**
+ * @param force 手动刷新（「刷新账号列表」按钮）
+ * @param opts.autoUnlockView 锁定且需要拉取时是否弹解锁界面（默认 true）
+ */
+async function doSync(force, { autoUnlockView = true } = {}) {
+  showError('')
+  const r = await rpc('sync', { force })
+
+  if (r?.ok) {
+    view.locked = false
+    await loadStore()
+    showUnlockView(false)
+    render()
+    setStatus(
+      r.cached ? `已连接 KPVault · ${r.count} 条（缓存最新）` : `已同步 ${r.count} 条`,
+      'ok',
+    )
+    return
+  }
+
+  if (r?.code === 'BAD_TOKEN' || r?.code === 'NO_TOKEN') {
+    showPair(r.message || '令牌不匹配，请重新粘贴')
+    return
+  }
+
+  // 锁定 / 离线都照常展示缓存（元数据，不含密码），只是标出状态
+  await loadStore()
+  view.locked = true
+
+  if (r?.code === 'LOCKED') {
+    render()
+    setStatus('已连接 · 密码库已锁定（列表来自缓存，填充前需解锁）')
+
+    // 三种情况需要立刻要主密码：手动刷新、首次没有缓存、点条目被拦下。
+    // 单纯浏览已有缓存时不该打断，所以这里只在前两种自动弹。
+    if (autoUnlockView && (force || !store.cache)) {
+      showUnlockView(true, {
+        hint: store.cache ? '解锁后拉取最新账号列表' : '首次使用：解锁后拉取账号列表',
+        allowCancel: Boolean(store.cache),
+      })
+    }
+    return
+  }
+
+  render()
+  setStatus('未连接 KPVault · 列表来自缓存（填充需先启动应用）', 'err')
+  showError(r?.message || '')
+}
+
+/* ---------------- 初始化 ---------------- */
 
 async function init() {
+  showError('')
+  await loadStore()
+
+  let [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
+  // activeTab 的授权可能比 popup 首帧晚一拍，那一帧拿到的 url 是空串 ——
+  // 结果就是"已匹配"空着、点条目报"不支持填充"。补一次查询即可。
+  if (tab && !tab.url) {
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    ;[tab] = await chrome.tabs.query({ active: true, currentWindow: true })
+  }
+
+  view.tabId = tab?.id ?? null
+  view.url = tab?.url || ''
+  view.host = KP.pageHost(view.url)
+
   const { token, port } = await getConfig()
   $('port').value = String(port)
 
   if (!token) {
     $('pair').classList.remove('hidden')
-    $('status').textContent = '还没有配对'
+    setStatus('还没有配对')
     return
   }
 
-  showMain()
-  await refresh()
+  showBrowser()
+  render()
+  await doSync(false)
 }
 
 $('saveToken').addEventListener('click', async () => {
@@ -164,19 +459,7 @@ $('saveToken').addEventListener('click', async () => {
     return
   }
   await chrome.storage.local.set({ token, port })
-
-  const hello = await rpc('hello')
-  if (hello?.ok) {
-    showMain()
-    await refresh()
-  } else if (hello?.code === 'OFFLINE') {
-    // 应用没开：令牌先存下，等应用启动后再连
-    showMain()
-    renderStatus(hello)
-    showError(hello.message || '')
-  } else {
-    showPair(`配对失败：${hello?.message || '令牌不匹配'}`, true)
-  }
+  await init()
 })
 
 $('repair').addEventListener('click', () => {
@@ -184,37 +467,20 @@ $('repair').addEventListener('click', () => {
   showPair('重新粘贴令牌。可在 KPVault「设置 → 浏览器填充」里点「复制」。', true)
 })
 
-$('cancelPair').addEventListener('click', () => {
-  showMain()
-  void refresh()
+$('cancelPair').addEventListener('click', () => void init())
+
+$('sync').addEventListener('click', () => void doSync(true))
+
+$('search').addEventListener('input', (e) => {
+  view.query = e.target.value
+  render()
 })
 
-$('refresh').addEventListener('click', () => void refresh())
-
-$('save').addEventListener('click', async () => {
-  showError('')
-  const tab = await activeTab()
-  if (!tab?.id || !tab.url) return
-  const got = await pageMessage(tab.id, 'collect')
-  if (!got?.ok) {
-    showError(got?.message || '读不到表单内容')
-    return
-  }
-  if (!got.password) {
-    showError('密码框是空的，先输入再保存')
-    return
-  }
-  const r = await rpc('save', {
-    url: got.url || tab.url,
-    username: got.username,
-    password: got.password,
+for (const btn of document.querySelectorAll('.tabs button')) {
+  btn.addEventListener('click', () => {
+    view.tab = btn.dataset.tab
+    render()
   })
-  if (!r?.ok) {
-    showError(r?.message || '保存失败')
-    return
-  }
-  $('status').textContent = `已保存：${r.path}`
-  $('status').className = 'ok'
-})
+}
 
 void init()
