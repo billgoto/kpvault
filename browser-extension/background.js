@@ -174,7 +174,7 @@ chrome.windows.onRemoved.addListener((id) => {
   if (id === unlockWinId) unlockWinId = null
 })
 
-async function openUnlockWindow(tabId, entryPath, entryTitle) {
+async function openUnlockWindow(tabId, entryPath, entryTitle, mode) {
   // 旧窗口可能指向另一个条目，直接换掉 —— 复用它会把密码填到错的页面上
   if (unlockWinId != null) {
     try {
@@ -185,8 +185,11 @@ async function openUnlockWindow(tabId, entryPath, entryTitle) {
     unlockWinId = null
   }
 
+  // `mode`：fill（取密码填入页面）或 save（解锁后保存这份登录）。
+  // 待保存的账号密码**不进 URL**，由窗口通过 takeSaveIntent 向页面要。
   const query =
     `?tab=${tabId}` +
+    `&mode=${mode === 'save' ? 'save' : 'fill'}` +
     `&path=${encodeURIComponent(entryPath || '')}` +
     `&title=${encodeURIComponent(entryTitle || '')}`
 
@@ -259,7 +262,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             return
           }
           const p = msg.payload || {}
-          const id = await openUnlockWindow(tabId, p.path, p.title)
+          const id = await openUnlockWindow(tabId, p.path, p.title, p.mode)
           sendResponse({ ok: true, windowId: id })
           return
         }

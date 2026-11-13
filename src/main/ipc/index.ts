@@ -10,7 +10,7 @@ import type {
 import type { ConfigStore } from '../config/store'
 import type { SessionStore } from '../session/store'
 import { detectCli, findCliInDir, probeCli } from '../cli/locator'
-import { buildIndex, checkKdf, VaultError } from '../vault'
+import { buildIndex, checkKdf, VaultError, type IndexResult } from '../vault'
 import { createDatabase } from '../vault/create'
 import {
   addEntry, createGroup, editEntry, moveEntry, readPassword, removeEntry, removeGroup, renameGroup,
@@ -37,6 +37,11 @@ export interface IpcContext {
   getEntries: () => EntrySummary[]
   setEntries: (e: EntrySummary[]) => void
   throttle: { failures: number; until: number }
+  /**
+   * 回收站里的条目路径（已从索引里剔掉，v1.34）。
+   * 删除动作要靠它把回收站副本也删掉 —— 库启用回收站时第一次 `rm` 只是"移进去"。
+   */
+  buried: { list: string[] }
   /** 备份目录（userData/backups） */
   backupDir: string
   /** 抽检状态文件（userData/backup-check.json） */
@@ -113,6 +118,19 @@ export function registerIpc(ctx: IpcContext): void {
     indexRev += 1
   }
 
+  /**
+   * 重建索引并落到上下文。**所有重建点都必须走这里** ——
+   * 漏设一次 `buried`，删除时就找不到回收站副本，条目会残留（v1.34）。
+   */
+  const applyIndex = async (cliPath: string, dbPath: string, secret: Buffer): Promise<IndexResult> => {
+    const idx = await buildIndex(cliPath, dbPath, secret)
+    ctx.setEntries(idx.entries)
+    ctx.setRootName(idx.rootName)
+    ctx.buried.list = idx.buried
+    markFresh()
+    return idx
+  }
+
   /** 换库（vaultPath 变了）就要让扩展作废旧缓存，所以 hash 只取路径、不含内容 */
   const vaultHash = (): string => {
     const p = ctx.config.get().vaultPath ?? ''
@@ -180,10 +198,8 @@ export function registerIpc(ctx: IpcContext): void {
     }
 
     try {
-      const { entries } = await buildIndex(cli.path, dbPath, secret)
-      ctx.setEntries(entries)
-      markFresh()
-      return { ok: true, entries }
+      const idx = await applyIndex(cli.path, dbPath, secret)
+      return { ok: true, entries: idx.entries }
     } catch {
       return { ok: false, code: 'DB_UNREADABLE_AFTER_WRITE', message: '写入后校验失败，请从备份恢复' }
     }
@@ -385,12 +401,10 @@ export function registerIpc(ctx: IpcContext): void {
     // 建完立刻解锁，省一次输密码
     const secret = Buffer.from(req.password, 'utf8')
     try {
-      const { entries } = await buildIndex(cli.path, req.path, secret)
       const kdf = await checkKdf(cli.path, req.path, secret).catch(() => undefined)
       ctx.session.set(secret, req.path)
-      ctx.setEntries(entries)
-      markFresh()
-      return { ok: true, entries, kdf }
+      const idx = await applyIndex(cli.path, req.path, secret)
+      return { ok: true, entries: idx.entries, kdf }
     } catch {
       secret.fill(0)
       return { ok: false, code: 'UNKNOWN_CLI_ERROR', message: '数据库已创建，但自动打开失败，请手动解锁' }
@@ -426,13 +440,11 @@ export function registerIpc(ctx: IpcContext): void {
 
     const secret = Buffer.from(password, 'utf8')
     try {
-      const { entries, rootName } = await buildIndex(cli.path, cfg.vaultPath, secret)
-      ctx.setRootName(rootName)
       const kdf = await checkKdf(cli.path, cfg.vaultPath, secret).catch(() => undefined)
 
       ctx.session.set(secret, cfg.vaultPath)
-      ctx.setEntries(entries)
-      markFresh()
+      const idx = await applyIndex(cli.path, cfg.vaultPath, secret)
+      const entries = idx.entries
       ctx.throttle.failures = 0
       ctx.throttle.until = 0
 
@@ -541,9 +553,20 @@ export function registerIpc(ctx: IpcContext): void {
     const dbPath = ctx.config.get().vaultPath
     if (!dbPath) return { ok: false, code: 'VAULT_NOT_FOUND', message: ERROR_MESSAGE.VAULT_NOT_FOUND }
 
-    const r = await withSecret((secret) => runWrite(secret, () => removeEntry(cli.path!, dbPath, secret, entryPath)))
-    if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
-    return r
+    const first = await withSecret((secret) => runWrite(secret, () => removeEntry(cli.path!, dbPath, secret, entryPath)))
+    if (isLocked(first)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
+    if (!first.ok) return first
+
+    // 库启用回收站时，第一次 rm 只是把条目移进「回收站/原路径」（v1.32 起不再提供回收站，直接删干净）。
+    // 那些副本不会被放进索引（v1.34 起建索引就剔掉），但路径留在 ctx.buried 里，正好用来补删。
+    const buriedPath = ctx.buried.list.find((p) => p !== entryPath && p.endsWith(`/${entryPath}`))
+    if (!buriedPath) return first
+
+    const second = await withSecret((secret) =>
+      runWrite(secret, () => removeEntry(cli.path!, dbPath, secret, buriedPath)),
+    )
+    if (isLocked(second)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
+    return second
   })
 
   handle(CH.vaultCopy, async (_e, entryPath: string) => {
@@ -579,9 +602,24 @@ export function registerIpc(ctx: IpcContext): void {
     const dbPath = ctx.config.get().vaultPath
     if (!dbPath) return { ok: false, code: 'VAULT_NOT_FOUND', message: ERROR_MESSAGE.VAULT_NOT_FOUND }
 
-    const r = await withSecret((secret) => runWrite(secret, () => removeGroup(cli.path!, dbPath, secret, req.groupPath)))
-    if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
-    return r
+    const first = await withSecret((secret) =>
+      runWrite(secret, () => removeGroup(cli.path!, dbPath, secret, req.groupPath)),
+    )
+    if (isLocked(first)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
+    if (!first.ok) return first
+
+    // 同上：整组被移进「回收站/原组路径」。从 buried 里找出它，用 rmdir 一次性删掉（含子组）。
+    const prefix = `/${req.groupPath}/`
+    const hit = ctx.buried.list.find((p) => p.includes(prefix))
+    if (!hit) return first
+
+    const at = hit.indexOf(prefix)
+    const buriedGroup = hit.slice(0, at + 1 + req.groupPath.length)
+    const second = await withSecret((secret) =>
+      runWrite(secret, () => removeGroup(cli.path!, dbPath, secret, buriedGroup)),
+    )
+    if (isLocked(second)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
+    return second
   })
 
   ipcMain.handle(CH.vaultMoveEntry, async (_e, req: MoveRequest) => {
@@ -779,6 +817,21 @@ export function registerIpc(ctx: IpcContext): void {
   }
 
   /** 浏览器保存登录：走写队列（写前备份 + 重建索引） */
+  /**
+   * 条目标题清洗（浏览器保存用）。
+   *
+   * 页面 title 是外部输入，直接当条目名会踩两件事：① 含 `/` 会被当成 KeePass 的路径分隔，
+   * 写出意料之外的多级条目；② 常见"登录 - XXX - 官网"这类长文案，截断避免路径过长。
+   */
+  const sanitizeEntryTitle = (raw: string | undefined): string => {
+    const t = String(raw ?? '')
+      .replace(/[\r\n\t]+/g, ' ')
+      .replace(/[\\/]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+    return t.length > 60 ? t.slice(0, 60).trim() : t
+  }
+
   const saveForBrowser = async (input: {
     url: string
     username: string
@@ -799,7 +852,7 @@ export function registerIpc(ctx: IpcContext): void {
         secret,
         {
           group: '浏览器',
-          title: (input.title ?? 'browser').slice(0, 60),
+          title: sanitizeEntryTitle(input.title) || 'browser',
           username: input.username,
           password: input.password,
           url: input.url,
@@ -1062,12 +1115,9 @@ export function registerIpc(ctx: IpcContext): void {
     }
 
     const r = await withSecret(async (secret) => {
-      const { entries, rootName } = await buildIndex(cli.path!, dbPath, secret)
-      ctx.setEntries(entries)
-      ctx.setRootName(rootName)
-      markFresh()
+      const idx = await applyIndex(cli.path!, dbPath, secret)
       ctx.sync?.markReloaded()
-      return entries
+      return idx.entries
     })
     if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
     return { ok: true, entries: r }

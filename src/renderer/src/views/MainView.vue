@@ -6,6 +6,7 @@ import SettingsPanel from '../components/SettingsPanel.vue'
 import SidebarPanel from '../components/SidebarPanel.vue'
 import SyncBar from '../components/SyncBar.vue'
 import UpdatePanel from '../components/UpdatePanel.vue'
+import { closeAllPanels, openPanel } from '../composables/panels'
 import { useBackupStore } from '../stores/backup'
 import { useSessionStore } from '../stores/session'
 import { useSettingsStore } from '../stores/settings'
@@ -18,13 +19,24 @@ const session = useSessionStore()
 const sync = useSyncStore()
 const settings = useSettingsStore()
 const backup = useBackupStore()
+
+/**
+ * 面板是"临时的整页视图"，侧栏才是主视图。用户一点侧栏（选条目、切分组、搜索、新建）
+ * 就说明他要看列表 —— 这时把所有面板收掉，否则面板会一直盖着内容区。
+ */
+function onWorkspaceClick(e: MouseEvent): void {
+  const el = e.target as HTMLElement | null
+  if (!el || typeof el.closest !== 'function') return
+  if (!el.closest('.sidebar')) return
+  closeAllPanels()
+}
 </script>
 
 <template>
   <!-- 外部变更 / 冲突副本提示条（与内容区同级，不遮挡操作） -->
   <SyncBar v-if="sync.hasNotice" />
 
-  <div class="workspace">
+  <div class="workspace" @click.capture="onWorkspaceClick">
     <SidebarPanel />
 
     <main class="detail">
@@ -46,7 +58,7 @@ const backup = useBackupStore()
             session.backupAlarm ? fmtTime(session.backupAlarm.at) : ''
           }}）无法解密。{{ session.backupAlarm?.error }}
         </span>
-        <button class="mini" @click="backup.openPanel">查看备份</button>
+        <button class="mini" @click="openPanel('backup')">查看备份</button>
       </div>
 
       <p v-if="session.kdfWarning" class="warn">{{ session.kdfWarning }}</p>

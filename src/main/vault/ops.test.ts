@@ -182,7 +182,7 @@ describe.skipIf(!enabled)('分组与移动（真实 CLI）', () => {
     await expect(searchEntries(CLI, db, secret(), '   ')).rejects.toThrow()
   })
 
-  it('回收站里再删一次 = 彻底删除（UI 的"彻底删除"依赖此行为）', async () => {
+  it('回收站里再删一次 = 彻底删除（v1.32 起由主进程自动补删）', async () => {
     await addEntry(CLI, db, secret(), {
       group: 'PurgeTest',
       title: 'doomed',
@@ -193,15 +193,18 @@ describe.skipIf(!enabled)('分组与移动（真实 CLI）', () => {
     })
     await removeEntry(CLI, db, secret(), 'PurgeTest/doomed')
 
+    // v1.34 起回收站条目不进 entries，只留在 buried 里（供删除动作补删）
     const afterDelete = await buildIndex(CLI, db, secret())
-    const inBin = afterDelete.entries.find((e) => e.title === 'doomed')
+    expect(afterDelete.entries.find((e) => e.title === 'doomed')).toBeFalsy()
+    const inBin = afterDelete.buried.find((p) => p.endsWith('/doomed'))
     expect(inBin).toBeTruthy()
     // 回收站组名随系统语言（中文实测「回收站」）
-    expect(inBin!.group).toMatch(/回收站|recycle|trash/i)
+    expect(inBin!).toMatch(/回收站|recycle|trash/i)
 
-    await removeEntry(CLI, db, secret(), inBin!.path)
+    await removeEntry(CLI, db, secret(), inBin!)
 
     const afterPurge = await buildIndex(CLI, db, secret())
+    expect(afterPurge.buried.find((p) => p.endsWith('/doomed'))).toBeFalsy()
     expect(afterPurge.entries.find((e) => e.title === 'doomed')).toBeFalsy()
   }, 120_000)
 })

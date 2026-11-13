@@ -414,31 +414,6 @@ button.mini {
   gap: 6px;
 }
 
-.recycle {
-  margin-top: 12px;
-  padding-top: 4px;
-  border-top: 1px dashed var(--border);
-}
-
-.recycle-item {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 7px 10px;
-  border: 1px solid transparent;
-  border-radius: 7px;
-}
-
-.recycle-item:hover {
-  border-color: var(--border);
-  background: #171a21;
-}
-
-.recycle-item .row.tight {
-  margin-top: 6px;
-  gap: 6px;
-}
-
 .muted.small {
   font-size: 11px;
 }

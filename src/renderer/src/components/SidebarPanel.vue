@@ -77,7 +77,7 @@ const promptValue = computed<string>({
           <button
             v-if="group !== '/'"
             class="mini ghost danger-text"
-            title="删除分组（条目进回收站）"
+            title="彻底删除分组（不可恢复）"
             @click="entry.askRemoveGroup(group)"
           >
             ×
@@ -86,7 +86,9 @@ const promptValue = computed<string>({
       </h3>
 
       <div v-if="entry.confirmGroup?.group === group" class="confirm">
-        <span class="warn">删除「{{ group }}」？组内 {{ entry.confirmGroup?.count }} 条会进回收站。</span>
+        <span class="warn">
+          删除「{{ group }}」？组内 {{ entry.confirmGroup?.count }} 条会一起彻底删除，不可恢复。
+        </span>
         <div class="row">
           <button class="danger" :disabled="ui.busy" @click="entry.doRemoveGroup">
             <span v-if="ui.action === 'group'" class="spinner xs" />
@@ -108,25 +110,5 @@ const promptValue = computed<string>({
       </button>
     </div>
 
-    <!-- 回收站：删除的条目会以「回收站/原组…」的形式留在库里（A-21） -->
-    <div v-if="entry.recycleEntries.length > 0" class="group recycle">
-      <h3>
-        <button class="mini ghost" @click="entry.recycleOpen = !entry.recycleOpen">
-          {{ entry.recycleOpen ? '▾' : '▸' }} 回收站（{{ entry.recycleEntries.length }}）
-        </button>
-      </h3>
-      <template v-if="entry.recycleOpen">
-        <div v-for="item in entry.recycleEntries" :key="item.path" class="recycle-item">
-          <span class="title">{{ item.title }}</span>
-          <span class="muted small">{{ item.group }}</span>
-          <div class="row tight">
-            <button class="mini" :disabled="ui.busy" @click="entry.openMove(item)">恢复…</button>
-            <button class="mini danger-text" :disabled="ui.busy" @click="entry.purgeEntry(item)">
-              {{ entry.confirmPurge === item.path ? '再点一次彻底删除' : '彻底删除' }}
-            </button>
-          </div>
-        </div>
-      </template>
-    </div>
   </aside>
 </template>

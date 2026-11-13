@@ -360,12 +360,9 @@ export async function startBridge(deps: BrowserBridgeDeps, opts: StartBridgeOpti
         // 且写入仍走写闸门 + 写前备份，可回滚。
         // 对比 `reveal`：那是把明文发给浏览器，必须人工点一次。
         const host = hostOf(url)
-        const path = await deps.saveLogin({
-          url,
-          username,
-          password,
-          title: host ? host.split('.')[0] : 'browser',
-        })
+        // 标题优先用扩展传来的页面 title（v1.31），空才回退到域名首段
+        const title = String(body.title ?? '').trim() || (host ? host.split('.')[0] : 'browser')
+        const path = await deps.saveLogin({ url, username, password, title })
         return { ok: true, path }
       }
 

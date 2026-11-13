@@ -2,6 +2,7 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { toPlain } from '../api/plain'
 import { useUiStore } from './ui'
+import { RECYCLE_RE } from '../../../shared/recycle'
 import type { EntryDetail, EntrySummary, NewEntry } from '../../../shared/types'
 
 export type EntryMode = 'view' | 'new' | 'edit'
@@ -16,12 +17,6 @@ export interface PromptState {
   title: string
   hint: string
 }
-
-/**
- * 回收站是一个普通分组，但组名随系统语言本地化（中文实测为「回收站」，A-21），
- * 所以只能按词表匹配首段，不能硬编码。
- */
-const RECYCLE_RE = /^(回收站|recycle bin|trash|垃圾箱?)(\/|$)/i
 
 /**
  * 条目域：库索引、条目视图（选中/详情/表单）、搜索与分组。
@@ -50,11 +45,9 @@ export const useEntryStore = defineStore('entry', () => {
   /** 备注搜索的命中路径；null 表示未做备注搜索 */
   const notesHits = ref<string[] | null>(null)
   const notesTruncated = ref(false)
-  const recycleOpen = ref(false)
   /** 删除分组前的二次确认 */
   const confirmGroup = ref<{ group: string; count: number } | null>(null)
   /** 回收站里彻底删除的确认 */
-  const confirmPurge = ref('')
   /** 分组输入框（新建分组 / 移动条目 / 重命名分组共用） */
   const prompt = ref<PromptState | null>(null)
 
@@ -64,7 +57,6 @@ export const useEntryStore = defineStore('entry', () => {
   /** 条目读取的请求序号，防止快速点击时旧结果覆盖新结果 */
   let selectToken = 0
 
-  const recycleEntries = computed(() => entries.value.filter((e) => RECYCLE_RE.test(e.group)))
   const normalEntries = computed(() => entries.value.filter((e) => !RECYCLE_RE.test(e.group)))
 
   /** 本地搜索：标题 / 用户名 / URL / 分组，0 次解密（notes 刻意不在索引里，见 §5.8） */
@@ -400,30 +392,6 @@ export const useEntryStore = defineStore('entry', () => {
     }
   }
 
-  /** 回收站里再删一次 = 彻底删除（不可恢复） */
-  async function purgeEntry(e: EntrySummary): Promise<void> {
-    if (confirmPurge.value !== e.path) {
-      confirmPurge.value = e.path
-      return
-    }
-    ui.error = ''
-    try {
-      await ui.runAction('purge', '正在彻底删除…', async () => {
-        const r = await window.api.vault.remove(e.path)
-        if (!r.ok) {
-          ui.error = r.message ?? '删除失败'
-          return
-        }
-        entries.value = r.entries ?? entries.value
-        ui.flash('已彻底删除')
-      })
-    } catch (err) {
-      ui.error = err instanceof Error ? err.message : '删除失败'
-    } finally {
-      confirmPurge.value = ''
-    }
-  }
-
   return {
     entries,
     mode,
@@ -436,12 +404,9 @@ export const useEntryStore = defineStore('entry', () => {
     query,
     notesHits,
     notesTruncated,
-    recycleOpen,
     confirmGroup,
-    confirmPurge,
     prompt,
     loadingPath,
-    recycleEntries,
     normalEntries,
     filtered,
     groups,
@@ -465,6 +430,5 @@ export const useEntryStore = defineStore('entry', () => {
     submitPrompt,
     askRemoveGroup,
     doRemoveGroup,
-    purgeEntry,
   }
 })

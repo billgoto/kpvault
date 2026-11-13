@@ -150,12 +150,23 @@
     return fillInto(pws[0], { username, password })
   }
 
+  /** 页面标题当条目标题（v1.31）；空则交给主进程回退到域名 */
+  function siteTitle() {
+    return String(document.title || '').trim()
+  }
+
   function collect() {
     const pws = passwordFields()
     if (pws.length === 0) return { ok: false, message: '当前页面没有密码框' }
     const pw = pws[0]
     const user = usernameFieldFor(pw)
-    return { ok: true, url: location.href, username: user ? user.value : '', password: pw.value }
+    return {
+      ok: true,
+      url: location.href,
+      username: user ? user.value : '',
+      password: pw.value,
+      title: siteTitle(),
+    }
   }
 
   /* ---------------- 与 background 通信 ---------------- */
@@ -262,7 +273,13 @@
     const width = 260
     const left = Math.min(Math.max(8, r.right - width), Math.max(8, window.innerWidth - width - 8))
     overlay.panel.style.left = `${Math.round(left)}px`
-    overlay.panel.style.top = `${Math.round(r.bottom + 6)}px`
+
+    // 输入框靠近视口底部时把面板翻到上方，否则会被裁掉一半
+    const panelH = overlay.panel.offsetHeight || 264
+    const below = r.bottom + 6
+    overlay.panel.style.top = `${
+      below + panelH > window.innerHeight - 8 ? Math.max(8, r.top - 6 - panelH) : below
+    }px`
   }
 
   /** anchor 可以是密码框，也可以是用户名框 */
@@ -390,8 +407,8 @@
 
   const BUBBLE_CSS = `
 .wrap { ${FONT} color: #e6e8ee; }
-.card { position: absolute; width: 268px; box-sizing: border-box; background: #111318;
-  border: 1px solid #2a2f3a; border-radius: 8px; padding: 10px; }
+.card { position: fixed; right: 16px; bottom: 16px; width: 268px; box-sizing: border-box;
+  background: #111318; border: 1px solid #2a2f3a; border-radius: 8px; padding: 10px; }
 .t { font-size: 13px; margin-bottom: 2px; }
 .s { font-size: 11px; color: #8b93a7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row { display: flex; gap: 6px; margin-top: 8px; }
@@ -407,12 +424,18 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
   let bubbleTimer = null
   /** 同一 host + username 5 分钟内只提示一次 */
   const asked = new Map()
+  /**
+   * 因未解锁而没存成的那一份，等独立解锁窗口来取（`takeSaveIntent`）。
+   * 只放在内存里 —— 不写 storage、不进 URL。
+   */
+  let pendingSaveIntent = null
 
   function bubbleHost() {
     if (bubble) return bubble
     const host = document.createElement('div')
-    host.style.cssText =
-      'position:fixed;right:16px;bottom:16px;z-index:2147483647;pointer-events:none;'
+    // 尺寸 0、钉在视口左上角；卡片本身用 position:fixed 定位到右下角。
+    // （原先 host 用 right/bottom 定位 + 卡片 absolute，卡片会被排到视口外，等于气泡永远看不见）
+    host.style.cssText = 'position:fixed;top:0;left:0;width:0;height:0;z-index:2147483647;pointer-events:none;'
     const shadow = host.attachShadow({ mode: 'closed' })
     const style = document.createElement('style')
     style.textContent = BUBBLE_CSS
@@ -448,7 +471,7 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
     return `${hostOf(url)}|${username}`
   }
 
-  function showSaveBubble({ update, username, password, url }) {
+  function showSaveBubble({ update, username, password, url, title }) {
     const b = bubbleHost()
     const card = b.card
     card.textContent = ''
@@ -459,7 +482,13 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
 
     const s = document.createElement('div')
     s.className = 's'
+    // 副标题显示"用户名 · 域名"；标题（会写进条目名）单独一行，让用户点之前就知道会存成什么
     s.textContent = [username || '(无用户名)', hostOf(url)].filter(Boolean).join(' · ')
+
+    const name = document.createElement('div')
+    name.className = 's'
+    const saveTitle = String(title || '').trim()
+    name.textContent = saveTitle && !update ? `标题：${saveTitle}` : ''
 
     const row = document.createElement('div')
     row.className = 'row'
@@ -477,16 +506,24 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
     save.addEventListener('click', async () => {
       save.disabled = true
       save.textContent = '保存中…'
-      const r = await bg('save', { url, username, password })
+      const r = await bg('save', { url, username, password, title: saveTitle })
       if (r && r.ok) {
         msg.textContent = `已保存：${r.path}`
         if (bubbleTimer) clearTimeout(bubbleTimer)
         bubbleTimer = setTimeout(closeBubble, 2200)
-      } else {
-        save.disabled = false
-        save.textContent = update ? '覆盖' : '保存'
-        msg.textContent = (r && r.message) || '保存失败'
+        return
       }
+      save.disabled = false
+      save.textContent = update ? '覆盖' : '保存'
+      if (r && r.code === 'LOCKED') {
+        // 不再要求"先去应用里解锁、回来再点一次"：记住这份数据，弹独立解锁窗口，
+        // 解锁成功后由窗口通过 takeSaveIntent 取走并直接完成保存。
+        pendingSaveIntent = { url, username, password, title: saveTitle }
+        msg.textContent = '已弹出解锁窗口，解锁后会自动保存'
+        await bg('openUnlock', { mode: 'save', title: saveTitle || hostOf(url) })
+        return
+      }
+      msg.textContent = (r && r.message) || '保存失败'
     })
 
     ignore.addEventListener('click', () => {
@@ -495,8 +532,17 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
     })
 
     row.append(save, ignore)
-    card.append(t, s, row, msg)
+    card.append(t, s, name, row, msg)
     card.classList.remove('hidden')
+  }
+
+  /** 解锁窗口替我们存好了：把气泡更新成"已保存"再自动收起 */
+  function notifySaved(path) {
+    if (!bubble || bubble.card.classList.contains('hidden')) return
+    const msg = bubble.card.querySelector('.msg')
+    if (msg) msg.textContent = `已保存：${path}`
+    if (bubbleTimer) clearTimeout(bubbleTimer)
+    bubbleTimer = setTimeout(closeBubble, 2400)
   }
 
   /** 提交时先问一句"这个站点有没有这个用户名"，再决定气泡文案是"保存"还是"覆盖" */
@@ -506,19 +552,15 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
     if (last && Date.now() - last < 5 * 60 * 1000) return
 
     const r = await bg('saveCheck', { url: data.url, username: data.username })
-    if (!r || !r.ok) return // 锁定 / 未配对：不打扰，用户可在 popup 里手动保存
+    // 应用没开 / 未配对：弹了也存不进去，别打扰
+    if (!r) return
+    // 锁定是例外：仍然告诉用户"有这个账号可以保存"，点保存时再提示去解锁
+    if (!r.ok && r.code !== 'LOCKED') return
 
     if (duringSubmit) {
       // 登录后往往立刻跳走：把这一份交给 background 暂存（session 存储、内存、60s、单条），
       // 新页面加载时再接手上；不跳转（SPA）的话气泡就在本页显示
       void bg('rememberPending', data)
-      try {
-        // 同源跳转的快速路径：新页面只有看到这个标记才会去问 background，
-        // 避免每个页面加载都白唤醒一次 service worker
-        sessionStorage.setItem('kpv_pending', '1')
-      } catch {
-        /* 隐私模式下 sessionStorage 可能不可用 */
-      }
     }
     showSaveBubble({ update: Boolean(r.exists), ...data })
     asked.set(key, Date.now())
@@ -528,12 +570,8 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
     const form = event.target
     if (!form || form.tagName !== 'FORM') return
     const pw = form.querySelector('input[type="password"]')
-    if (!visible(pw) || !pw.value) return
-    const user = usernameFieldFor(pw)
-    void offerSave(
-      { url: location.href, username: user ? user.value : '', password: pw.value },
-      true,
-    )
+    const data = credentialsOf(pw)
+    if (data) void offerSave(data, true)
   }
 
   /* ---------------- 事件绑定 ---------------- */
@@ -585,6 +623,87 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
   window.addEventListener('resize', () => placeOverlay())
   document.addEventListener('submit', onFormSubmit, true)
 
+  /**
+   * 很多站点（React/Vue SPA）根本不发 submit —— 按钮 click + fetch。
+   * 所以再加两条弱信号：密码框回车、点"登录/提交"字样的按钮。
+   * 误报的代价只是多弹一次"要保存吗"，忽略即可；漏报则用户以为功能坏了。
+   */
+  function credentialsOf(pw) {
+    if (!pw || !visible(pw) || !pw.value) return null
+    const user = usernameFieldFor(pw)
+    return {
+      url: location.href,
+      username: user ? user.value : '',
+      password: pw.value,
+      title: siteTitle(),
+    }
+  }
+
+  /**
+   * 纯 AJAX 登录（点按钮 → fetch/XHR POST）拿不到 submit，也未必看得出按钮文案，
+   * 所以再加一路**结果观察**：点任何地方时先把当前凭据记在内存里（8 秒），
+   * 然后盯着"密码框消失 / URL 变化"这两个登录成功的共同特征。
+   * 这两个信号出现才弹气泡 —— 比"猜按钮文字"可靠得多。
+   */
+  let submitWatch = null
+
+  function stopSubmitWatch() {
+    if (!submitWatch) return
+    clearInterval(submitWatch.tick)
+    clearTimeout(submitWatch.expire)
+    submitWatch = null
+  }
+
+  function watchForAjaxLogin() {
+    const pw = passwordFields()[0]
+    if (!pw || !pw.value) return
+
+    const user = usernameFieldFor(pw)
+    const cred = {
+      url: location.href,
+      username: user ? user.value : '',
+      password: pw.value,
+      title: siteTitle(),
+    }
+    const startHref = location.href
+
+    stopSubmitWatch()
+    const tick = setInterval(() => {
+      // 密码框被移除/隐藏，或 SPA 换了 URL —— 都说明这次提交成功了
+      const gone = !pw.isConnected || !visible(pw)
+      const moved = location.href !== startHref
+      if (!gone && !moved) return
+      stopSubmitWatch()
+      void offerSave(cred, true)
+    }, 250)
+
+    const expire = setTimeout(stopSubmitWatch, 8000)
+    submitWatch = { tick, expire }
+  }
+
+  document.addEventListener(
+    'keydown',
+    (e) => {
+      if (e.key !== 'Enter' || e.isComposing) return
+      const t = e.target
+      if (!t || t.tagName !== 'INPUT' || String(t.type).toLowerCase() !== 'password') return
+      watchForAjaxLogin()
+      const data = credentialsOf(t)
+      if (data) void offerSave(data, true)
+    },
+    true,
+  )
+
+  document.addEventListener(
+    'click',
+    () => {
+      // 点击目标是什么都不重要（可能是 div、图标按钮、带空格的"登 录"）——
+      // 只关心"点完之后密码框有没有消失 / URL 有没有变"。
+      watchForAjaxLogin()
+    },
+    true,
+  )
+
   /* ---------------- 消息（popup 发来的填充指令） ---------------- */
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -607,31 +726,47 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
       sendResponse({ ok: true, hasPassword: passwordFields().length > 0, url: location.href })
       return false
     }
+    if (msg.action === 'takeSaveIntent') {
+      // 独立解锁窗口解锁成功后过来取"这次要存的东西"，取走即清空
+      const data = pendingSaveIntent
+      pendingSaveIntent = null
+      sendResponse(data ? { ok: true, data } : { ok: false, message: '待保存的内容已失效' })
+      return false
+    }
+    if (msg.action === 'saveDone') {
+      notifySaved(String(msg.payload?.path ?? ''))
+      sendResponse({ ok: true })
+      return false
+    }
     return false
   })
 
   /* ---------------- 启动：接手上一次提交留下的待保存数据 ---------------- */
 
-  void (async () => {
-    // 只有"刚才确实提交过登录表单"的页面才去问 —— 否则每个页面加载都白唤醒一次 SW
-    let flagged = false
+  /**
+   * 同站点判断：host 相同，或末尾两段相同（auth.example.com ↔ app.example.com）。
+   * 登录后跳到另一个子域太常见，只认同 host 会漏；纯 IP 不做后缀比较，避免 10.0.0.1/10.0.0.2 互认。
+   */
+  function sameSite(a, b) {
     try {
-      flagged = sessionStorage.getItem('kpv_pending') === '1'
-      sessionStorage.removeItem('kpv_pending')
+      const ha = new URL(a).hostname
+      const hb = new URL(b).hostname
+      if (ha === hb) return true
+      if (/^\d+\.\d+\.\d+\.\d+$/.test(ha) || /^\d+\.\d+\.\d+\.\d+$/.test(hb)) return false
+      const tail = (h) => h.split('.').slice(-2).join('.')
+      return tail(ha) === tail(hb)
     } catch {
-      flagged = false
+      return false
     }
-    if (!flagged) return
+  }
 
+  void (async () => {
+    // 每次页面加载都问一次（一次本地消息，成本极低）。
+    // 原先靠 sessionStorage 标记做"快速路径"，但它是按 origin 隔离的，
+    // 登录后跳到另一个子域时标记不存在 —— 恰恰把最常见的情况漏掉了。
     const r = await bg('takePending')
     if (!r || !r.pending) return
-    let same = false
-    try {
-      same = new URL(r.pending.url).host === location.host
-    } catch {
-      same = false
-    }
-    if (!same) return
+    if (!sameSite(r.pending.url, location.href)) return
 
     // 再核对一次"新账号还是更新"，避免文案说反
     const chk = await bg('saveCheck', { url: r.pending.url, username: r.pending.username })
@@ -641,6 +776,8 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
         username: r.pending.username,
         password: r.pending.password,
         url: r.pending.url,
+        // 登录后已经跳到新页面，用新页面的标题（比登录页的"登录 - XXX"更贴近实际站点名）
+        title: siteTitle(),
       })
     }
   })()

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { openPanel } from '../composables/panels'
 import { useSyncStore } from '../stores/sync'
 import { useUiStore } from '../stores/ui'
 
@@ -25,6 +26,8 @@ const sync = useSyncStore()
       <span v-if="ui.action === 'reload'" class="spinner xs" />
       载入
     </button>
-    <button v-if="sync.conflicts.length > 0" class="mini" @click="sync.conflictOpen = true">查看副本</button>
+    <button v-if="sync.conflicts.length > 0" class="mini" @click="openPanel('conflict')">
+      查看副本
+    </button>
   </div>
 </template>

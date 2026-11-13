@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import { runCli } from '../cli/runner'
 import { ERROR_MESSAGE, mapCliError, type CliErrorCode } from '../cli/errors'
+import { isRecycleGroup } from '../../shared/recycle'
 import type { EntrySummary } from '../../shared/types'
 
 /** 带领域错误码的异常，ipc 层统一转成 { ok:false, code, message } */
@@ -18,6 +19,13 @@ export interface IndexResult {
   entries: EntrySummary[]
   /** export 里带的根组名（zh-CN 实测为「密码」），仅用于诊断展示 */
   rootName: string
+  /**
+   * 回收站里的条目路径（已从 `entries` 剔掉）。
+   *
+   * 单独留一份是为了删除动作：库启用回收站时 `rm` 只是把条目移进去，
+   * 要彻底删掉就得知道副本在哪，而副本不该出现在任何列表里（v1.34）。
+   */
+  buried: string[]
 }
 
 /** 极简 CSV 解析：支持双引号包裹与 "" 转义（实测 notes 含逗号/换行/引号时转义正常） */
@@ -67,7 +75,7 @@ function columnIndex(header: string[], name: string, fallback: number): number {
  */
 export function parseExportCsv(stdout: string): IndexResult {
   const lines = stdout.split(/\r?\n/).filter((l) => l.trim() !== '')
-  if (lines.length === 0) return { entries: [], rootName: '' }
+  if (lines.length === 0) return { entries: [], rootName: '', buried: [] }
 
   const header = parseCsvLine(lines[0])
   const iGroup = columnIndex(header, 'Group', 0)
@@ -96,21 +104,32 @@ export function parseExportCsv(stdout: string): IndexResult {
     return rootName && parts[0] === rootName ? parts.slice(1).join('/') : group
   }
 
-  const entries: EntrySummary[] = rows.map((cells) => {
+  const entries: EntrySummary[] = []
+  const buried: string[] = []
+
+  for (const cells of rows) {
     const group = rel(cells[iGroup] ?? '')
     const title = cells[iTitle] ?? ''
+    const path = group ? `${group}/${title}` : title
+
+    // 回收站里的条目：不进 entries（应用与扩展都不该看到），但要记住路径供删除使用
+    if (isRecycleGroup(group)) {
+      buried.push(path)
+      continue
+    }
+
     const url = (cells[iUrl] ?? '').trim()
-    return {
+    entries.push({
       group,
       title,
-      path: group ? `${group}/${title}` : title,
+      path,
       username: cells[iUser] || undefined,
       // 空 URL 留 undefined 而不是空串：扩展侧 `hostOf('')` 也是空，语义一致
       url: url || undefined,
-    }
-  })
+    })
+  }
 
-  return { entries, rootName }
+  return { entries, rootName, buried }
 }
 
 /** 用一次 `export -f csv` 建索引（一次解密拿全库，不逐条 `show`） */
@@ -124,7 +143,6 @@ export async function buildIndex(cliPath: string, dbPath: string, secret: Buffer
 
   return parseExportCsv(r.stdout)
 }
-
 /** KDF 体检（§8.6 加固 1）：只读一行，用来判断是否需要提示用户提升强度 */
 export async function checkKdf(
   cliPath: string,

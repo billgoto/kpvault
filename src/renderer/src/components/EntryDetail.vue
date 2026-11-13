@@ -54,7 +54,7 @@ const cur = computed<EntryDetail>(
         删除
       </button>
       <template v-else>
-        <span class="warn">确认删除「{{ cur.title }}」？会进回收站。</span>
+        <span class="warn">确认彻底删除「{{ cur.title }}」？不可恢复。</span>
         <button class="danger" :disabled="ui.busy" @click="entry.doDelete">
           <span v-if="ui.action === 'delete'" class="spinner sm" />
           {{ ui.action === 'delete' ? '删除中…' : '确认删除' }}

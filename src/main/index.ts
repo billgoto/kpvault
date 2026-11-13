@@ -32,6 +32,8 @@ const clipboardTimer: { id: NodeJS.Timeout | null } = { id: null }
 let vaultFp: { mtimeMs: number; size: number } | null = null
 /** 写操作进行中标志（同步监视据此忽略自己造成的文件变化） */
 const writeState = { active: false }
+/** 回收站里的条目路径（v1.34：索引里已剔掉，删除时要靠它补删副本） */
+const buried = { list: [] as string[] }
 let syncWatcher: SyncWatcher | null = null
 /** 库的本地化根组名，用于把 merge 输出里的绝对路径剥成相对路径 */
 let rootName = ''
@@ -210,6 +212,7 @@ app.whenReady().then(async () => {
       entries = e
     },
     throttle,
+    buried,
     backupDir: join(app.getPath('userData'), 'backups'),
     backupCheckFile: join(app.getPath('userData'), 'backup-check.json'),
     getFp: () => vaultFp,

@@ -234,6 +234,24 @@ describe('本地桥（鉴权与协议）', () => {
     expect(body.code).toBe('BAD_BODY')
   })
 
+  it('save 用页面标题当条目名；没传才回退到域名首段（v1.31）', async () => {
+    const url = await boot()
+
+    const withTitle = await call(
+      url,
+      { type: 'save', url: 'https://github.com/login', username: 'u', password: 'p', title: '登录 - GitHub' },
+      { origin: EXT_ORIGIN, token: TEST_TOKEN },
+    )
+    expect(((await withTitle.json()) as { path: string }).path).toBe('浏览器/登录 - GitHub')
+
+    const noTitle = await call(
+      url,
+      { type: 'save', url: 'https://github.com/login', username: 'u', password: 'p' },
+      { origin: EXT_ORIGIN, token: TEST_TOKEN },
+    )
+    expect(((await noTitle.json()) as { path: string }).path).toBe('浏览器/github')
+  })
+
   it('未知 type → BAD_TYPE，不崩', async () => {
     const url = await boot()
     const res = await call(url, { type: 'rm -rf' }, { origin: EXT_ORIGIN, token: TEST_TOKEN })

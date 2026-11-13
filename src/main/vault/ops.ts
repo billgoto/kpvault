@@ -181,7 +181,13 @@ export async function editEntry(
   if (r.code !== 0) fail(r)
 }
 
-/** 删除条目：实测 rm 无需 y 确认（A-3），只写主密码一行；条目进回收站 */
+/**
+ * 删除条目：实测 rm 无需 y 确认（A-3），只写主密码一行。
+ *
+ * 注意：库**启用回收站**时这条命令只是把条目移进「回收站/原路径」。
+ * v1.32 起 UI 不再提供回收站，彻底删除由 ipc 层的 `vaultRemove` 再删一次完成
+ * （它从重建后的索引里找出副本路径，不猜回收站组名）。
+ */
 export async function removeEntry(cliPath: string, dbPath: string, secret: Buffer, entryPath: string): Promise<void> {
   const r = await runCli(cliPath, ['rm', dbPath, entryPath], { stdin: [secret], timeoutMs: 30_000 })
   if (r.code !== 0) fail(r)
@@ -226,8 +232,9 @@ export async function createGroup(
 }
 
 /**
- * 删除分组。实测（A-20b）`rmdir` 允许删非空组，整组连同条目进回收站，
- * 所以 UI 必须先提示「组内 N 条会进回收站」，而不是拒绝删除。
+ * 删除分组。实测（A-20b）`rmdir` 允许删非空组，整组连同条目一起被移走 ——
+ * 库启用回收站时会整组落进「回收站/原组路径」，v1.32 起由 ipc 层的
+ * `vaultRemoveGroup` 再 rmdir 一次，做到真正删除。
  */
 export async function removeGroup(cliPath: string, dbPath: string, secret: Buffer, groupPath: string): Promise<void> {
   const g = normalizeGroup(groupPath)

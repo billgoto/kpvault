@@ -111,6 +111,19 @@ describe('parseExportCsv（纯函数，不需要真实 CLI）', () => {
     expect(entries[0].path).toBe('work/x')
     expect(entries[0].url).toBe('https://a.com/?q=1,2')
   })
+
+  it('回收站里的条目从 entries 剔掉，路径单独放进 buried（v1.34）', () => {
+    const withBin = [
+      'Group,Title,Username,Password,URL,Notes',
+      '密码/work,keep,u,p,https://a.com,',
+      '密码/回收站/work,gone,u,p,https://b.com,',
+      '密码/Recycle Bin,gone2,u,p,,',
+    ].join('\n')
+
+    const { entries, buried } = parseExportCsv(withBin)
+    expect(entries.map((e) => e.path)).toEqual(['work/keep'])
+    expect(buried).toEqual(['回收站/work/gone', 'Recycle Bin/gone2'])
+  })
 })
 
 describe('索引内容', () => {

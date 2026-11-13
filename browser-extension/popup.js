@@ -25,6 +25,9 @@ const view = { tab: 'matched', query: '', tabId: null, url: '', host: '', locked
  */
 let pendingEntry = null
 
+/** 同理：因未解锁而没存成的那份登录，解锁成功后自动保存 */
+let pendingSavePage = null
+
 function getConfig() {
   return chrome.storage.local.get(DEFAULTS).then((s) => ({
     port: Number(s.port) || DEFAULTS.port,
@@ -96,6 +99,13 @@ async function handleUnlock(password) {
     const entry = pendingEntry
     pendingEntry = null
     await fillEntry(entry)
+    return { ok: true }
+  }
+
+  if (pendingSavePage) {
+    const data = pendingSavePage
+    pendingSavePage = null
+    await savePageData(data)
   }
   return { ok: true }
 }
@@ -470,6 +480,71 @@ $('repair').addEventListener('click', () => {
 $('cancelPair').addEventListener('click', () => void init())
 
 $('sync').addEventListener('click', () => void doSync(true))
+
+/**
+ * 兜底的手动保存入口。
+ *
+ * 自动提示依赖"页面出现了登录成功的迹象"（submit / 密码框消失 / URL 变化），
+ * 总有站点两头不沾（比如登录后原地重渲染、密码框还在）。这条路径让用户随时能自己存。
+ */
+$('savePage').addEventListener('click', async () => {
+  showError('')
+  const tab = await chrome.tabs
+    .query({ active: true, currentWindow: true })
+    .then((list) => list[0])
+    .catch(() => null)
+  if (!tab?.id) {
+    showError('没有取到当前标签页')
+    return
+  }
+
+  let got = null
+  try {
+    got = await chrome.tabs.sendMessage(tab.id, { scope: 'kpvault-page', action: 'collect' })
+  } catch {
+    showError('页面脚本没连上：刷新这个页面后重试')
+    return
+  }
+  if (!got?.ok) {
+    showError(got?.message || '读不到表单内容')
+    return
+  }
+  if (!got.password) {
+    showError('密码框是空的：先在页面里输入密码再点这里')
+    return
+  }
+
+  await savePageData({
+    url: got.url || tab.url,
+    username: got.username,
+    password: got.password,
+    // 条目名用页面标题（v1.31），没有就交给主进程回退到域名
+    title: got.title || tab.title || '',
+  })
+})
+
+/**
+ * 保存一份登录。锁定时不报"先解锁再点一次"，而是切到解锁视图并记住这份数据，
+ * 解锁成功后 `handleUnlock` 会自动把保存做完。
+ */
+async function savePageData(payload) {
+  showError('')
+  const r = await rpc('save', payload)
+
+  if (r?.ok) {
+    setStatus(`已保存：${r.path}`, 'ok')
+    await doSync(true, { autoUnlockView: false })
+    return
+  }
+
+  if (r?.code === 'LOCKED') {
+    pendingSavePage = payload
+    showUnlockView(true, { hint: '解锁后自动保存此页登录', allowCancel: Boolean(store.cache) })
+    return
+  }
+
+  showError(r?.message || '保存失败')
+}
 
 $('search').addEventListener('input', (e) => {
   view.query = e.target.value

@@ -1,13 +1,18 @@
 <script setup lang="ts">
-import { useBackupStore } from '../stores/backup'
+import { closeAllPanels, openPanel } from '../composables/panels'
 import { useSessionStore } from '../stores/session'
 import { useSettingsStore } from '../stores/settings'
 import { useUiStore } from '../stores/ui'
 
 const ui = useUiStore()
 const session = useSessionStore()
-const backup = useBackupStore()
 const settings = useSettingsStore()
+
+/** 检查更新会把结果面板打开，先收掉当前面板，避免叠在设置上面 */
+function onCheckUpdate(): void {
+  closeAllPanels()
+  void settings.checkUpdate()
+}
 </script>
 
 <template>
@@ -26,11 +31,11 @@ const settings = useSettingsStore()
       <span v-if="ui.action === 'pickCli'" class="spinner xs" />
       选择位置
     </button>
-    <button :disabled="ui.busy || !session.unlocked" @click="backup.openPanel">备份</button>
+    <button :disabled="ui.busy || !session.unlocked" @click="openPanel('backup')">备份</button>
     <button
       :disabled="ui.busy || !session.unlocked"
       :title="session.unlocked ? '设置' : '请先解锁数据库'"
-      @click="settings.openPanel"
+      @click="openPanel('settings')"
     >
       设置
     </button>
@@ -39,7 +44,7 @@ const settings = useSettingsStore()
       :class="{ available: settings.update.status === 'available' }"
       :disabled="ui.busy || !settings.update.enabled"
       :title="settings.update.enabled ? '检查更新' : '更新检查未启用（到设置里打开）'"
-      @click="settings.checkUpdate"
+      @click="onCheckUpdate"
     >
       <span v-if="ui.action === 'update'" class="spinner xs" />
       {{
