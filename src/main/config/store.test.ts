@@ -14,11 +14,16 @@ const writeConfig = (dir: string, update: Record<string, unknown>): void => {
 }
 
 describe('ConfigStore：更新清单地址内置', () => {
-  it('全新安装（没有 config.json）：默认就是分发仓库地址', () => {
+  it('全新安装（没有 config.json）：默认开启检查更新，且指向分发仓库地址', () => {
     const store = new ConfigStore(makeDir())
     expect(store.get().update.baseUrl).toBe(BUILT_IN)
-    // 默认仍是"用户显式打开才联网"，不因为有地址就自动检查
-    expect(store.get().update.enabled).toBe(false)
+    expect(store.get().update.enabled).toBe(true)
+  })
+
+  it('已有配置里显式关闭 → 保持关闭，新默认值不覆盖用户选择', () => {
+    const dir = makeDir()
+    writeConfig(dir, { enabled: false, baseUrl: BUILT_IN, channel: 'latest', checkIntervalMs: 86_400_000 })
+    expect(new ConfigStore(dir).get().update.enabled).toBe(false)
   })
 
   it('老配置 baseUrl 为空串 → 回落内置地址（否则永远停在 UPDATE_DISABLED）', () => {

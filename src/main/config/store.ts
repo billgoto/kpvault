@@ -61,7 +61,9 @@ const DEFAULTS: AppConfig = {
   keyFilePath: null,
   session: { idleTimeoutMs: 5 * 60 * 1000 },
   cli: { path: null, expectedVersion: '2.8.0', minVersion: '2.7.0' },
-  update: { enabled: false, baseUrl: DEFAULT_UPDATE_BASE_URL, channel: 'latest', checkIntervalMs: 86_400_000 },
+  // 检查更新默认开启：分发仓库已就绪（§14.1），启动 30s 起静默检查、之后每 24h 一次。
+  // config.json 里已有的值一律以用户为准（load 中 parsed.update 覆盖 DEFAULTS）。
+  update: { enabled: true, baseUrl: DEFAULT_UPDATE_BASE_URL, channel: 'latest', checkIntervalMs: 86_400_000 },
   window: { closeToTray: true },
   shortcuts: { globalToggle: false, accelerator: 'CommandOrControl+Shift+Space' },
   browser: { enabled: true, tokenEnc: null, tokenPlain: false, port: 47823, confirmReveal: false },

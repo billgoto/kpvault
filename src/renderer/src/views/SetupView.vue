@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { useSessionStore } from '../stores/session'
 import { useUiStore } from '../stores/ui'
+import UnlockView from './UnlockView.vue'
 
 const ui = useUiStore()
 const session = useSessionStore()
@@ -96,24 +97,6 @@ const session = useSessionStore()
     </div>
   </section>
 
-  <!-- 4. 解锁 -->
-  <section v-else-if="!session.unlocked" class="panel">
-    <h2>解锁数据库</h2>
-    <p class="muted path">{{ session.target.path }}</p>
-    <input
-      v-model="session.password"
-      type="password"
-      autocomplete="off"
-      placeholder="主密码"
-      :disabled="ui.busy"
-      @keyup.enter="session.unlock"
-    />
-    <p v-if="ui.error" class="err">{{ ui.error }}</p>
-    <div class="row wrap">
-      <button class="primary" :disabled="ui.busy || !session.password" @click="session.unlock">
-        <span v-if="ui.action === 'unlock'" class="spinner sm" />
-        {{ ui.action === 'unlock' ? '解锁中…' : '解锁' }}
-      </button>
-    </div>
-  </section>
+  <!-- 4. 解锁：独立的登录式界面（UnlockView），与前三段的说明型面板区分开 -->
+  <UnlockView v-else-if="!session.unlocked" />
 </template>

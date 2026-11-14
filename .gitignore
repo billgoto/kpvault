@@ -12,6 +12,10 @@ release/
 *.kdbx
 *.keyx
 config.json
+# 发布脚本本地凭据（WebDAV 应用密码 / Gitee 令牌），.env.example 模板除外
+.env
+.env.*
+!.env.example
 # 默认库目录（安装目录/data，开发态在项目根目录）
 data/
 

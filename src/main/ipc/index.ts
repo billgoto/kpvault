@@ -1249,7 +1249,14 @@ export function registerIpc(ctx: IpcContext): void {
     try {
       const u = new URL(raw)
       if (u.protocol !== 'https:') return false
-      const hosts = new Set(['gitee.com', 'www.gitee.com'])
+      // 安装包改走坚果云分享页后，下载页 / 安装包链接会落在这两个 host。
+      // 写死在代码里，不动态信任清单里的 url —— 否则清单被替换就能把用户导向任意站点。
+      const hosts = new Set([
+        'gitee.com',
+        'www.gitee.com',
+        'jianguoyun.com',
+        'www.jianguoyun.com',
+      ])
       const base = ctx.config.get().update.baseUrl.trim()
       if (base) {
         try {

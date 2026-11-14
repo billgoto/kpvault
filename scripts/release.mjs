@@ -1,29 +1,67 @@
 #!/usr/bin/env node
 /**
- * 发布脚本：构建 → 体积门禁 → 生成 update.json → 上传到 Gitee latest Release → 发布后自检。
+ * 发布脚本：体积门禁 → 生成 update.json → 上传安装包/清单 → 发布后自检。
+ *
+ * 双源分发（§14.5）：
+ * - update.json  固定放 Gitee latest Release（匿名、URL 恒定；客户端 check.ts 只认这里）；
+ * - 安装包 exe   配置了 ASSET_URL 时用 WebDAV PUT 覆盖坚果云同名文件，清单的 url 指向分享页；
+ *                未配置 ASSET_URL 时回退旧链路（exe 一起传 Gitee 附件）。
  *
  * 用法：
- *   GITEE_TOKEN=<令牌> node scripts/release.mjs [选项]
+ *   node scripts/release.mjs [选项]                      # 凭据从 .env 读（见 .env.example）
+ *   GITEE_TOKEN=<令牌> node scripts/release.mjs [选项]  # 或命令行注入
  *
  * 选项：
  *   --skip-build        跳过构建，直接用 dist/ 里已有的产物（本地验证上传链路时用）
  *   --dry-run           只生成清单并打印，不删旧附件、不上传
  *   --notes "文本"      更新说明（默认从 CHANGELOG.md 第一段取，取不到则留空）
  *   --repo owner/name   覆盖目标仓库（默认读 GITEE_RELEASE_REPO 或 goobill/kpvault-releases）
+ *   --asset-url URL     覆盖 .env 的 ASSET_URL（安装包分享页）
  *
- * 安全约束（§14.5）：
- * - 令牌只从环境变量读，不落盘、不打印；
- * - 体积门禁写死 100 MB，不提供 `--force` 绕过；
- * - 上传后必须能匿名拉到清单且版本号一致，才算发布成功。
+ * 安全约束（§14.5 / §14.7）：
+ * - 令牌只从环境变量或 .env 读，不落盘（除本地 .env）、不打印；
+ * - .env 已被 .gitignore 排除，禁止提交；命令行 / CI 注入的值优先于 .env；
+ * - 体积门禁不提供 `--force` 绕过；
+ * - 上传后必须能匿名拉到清单且版本号一致，才算发布成功；
+ * - 清单里的 url 只来自本地配置，客户端白名单在 ipc/index.ts 里写死，不动态信任清单。
  */
 
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
+import { putFile } from './dav-put.mjs'
+
+/**
+ * 载入项目根目录的 .env（自己解析，不引入 dotenv、也不依赖 Node 的 --env-file 版本）。
+ * 只写 process.env 里尚不存在的键 —— 命令行 / CI 注入的值始终优先。
+ * 支持 # 注释、KEY=VALUE、单双引号；全程不打印任何值。
+ */
+function loadEnv() {
+  const file = join(process.cwd(), '.env')
+  if (!existsSync(file)) return
+  for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
+    const text = line.trim()
+    if (!text || text.startsWith('#')) continue
+    const m = /^([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*(.*)$/.exec(text)
+    if (!m) continue
+    const key = m[1]
+    let val = m[2].trim()
+    if (
+      val.length >= 2 &&
+      ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'")))
+    ) {
+      val = val.slice(1, -1)
+    }
+    if (process.env[key] === undefined) process.env[key] = val
+  }
+}
+
+loadEnv()
 
 const API = 'https://gitee.com/api/v5'
-const MAX_BYTES = 100 * 1024 * 1024 // Gitee 单附件上限
+const GITEE_MAX_BYTES = 100 * 1024 * 1024 // 旧链路：Gitee 单附件上限
+const DAV_MAX_BYTES = 500 * 1024 * 1024 // 双源链路：坚果云 WebDAV 单文件上限
 
 const args = process.argv.slice(2)
 const flag = (name) => args.includes(name)
@@ -36,6 +74,14 @@ const token = process.env['GITEE_TOKEN']?.trim()
 const repo = (value('--repo') ?? process.env['GITEE_RELEASE_REPO'] ?? 'goobill/kpvault-releases').trim()
 const skipBuild = flag('--skip-build')
 const dryRun = flag('--dry-run')
+
+const assetUrl = (value('--asset-url') ?? process.env['ASSET_URL'] ?? '').trim()
+const davUser = (process.env['DAV_USER'] ?? '').trim()
+const davPassword = (process.env['DAV_APP_PASSWORD'] ?? '').trim()
+const davUrl = (process.env['DAV_URL'] ?? 'https://dav.jianguoyun.com/dav').trim()
+const davDir = (process.env['DAV_RELEASE_DIR'] ?? '/kpvault/releases').trim()
+const davAssetName = (process.env['DAV_ASSET_NAME'] ?? 'KPVault-Setup.exe').trim()
+const davMode = assetUrl.length > 0
 
 function fail(msg) {
   console.error(`\n✗ ${msg}`)
@@ -89,7 +135,7 @@ async function main() {
   const version = pkg.version
   if (!version || version === '0.0.0') fail('package.json 里没有有效版本号')
 
-  info(`版本：${version}｜目标仓库：${repo}`)
+  info(`版本：${version}｜目标仓库：${repo}｜安装包分发：${davMode ? '坚果云分享页' : 'Gitee 附件'}`)
 
   if (!skipBuild) {
     info('构建中（electron-vite build）…')
@@ -98,35 +144,44 @@ async function main() {
     } catch {
       fail('构建失败。若只想验证上传链路，可用 --skip-build，并先把产物放进 dist/')
     }
-    info('提示：安装包需要 `electron-builder --publish never` 生成（当前未配置时请手工放入 dist/）')
+    info('提示：安装包需要 `npm run pack:win` 生成（electron-builder --publish never）')
   }
 
   const installer = findInstaller()
   if (!installer) {
-    fail('dist/ 里没有找到安装包（.exe / .AppImage）。请先构建，或用 --skip-build 并手工放入产物')
+    fail('dist/ 里没有找到安装包（.exe / .AppImage）。请先 npm run pack:win，或用 --skip-build 并手工放入产物')
   }
   info(`安装包：${installer.name}（${human(installer.size)}）`)
 
-  // 体积门禁：写死阈值，不提供绕过开关
-  if (installer.size > MAX_BYTES) {
+  // 体积门禁：两条链路阈值不同，都不提供绕过开关
+  const maxBytes = davMode ? DAV_MAX_BYTES : GITEE_MAX_BYTES
+  if (installer.size > maxBytes) {
     fail(
-      `安装包 ${human(installer.size)} 超过 Gitee 100 MB 附件上限。\n` +
+      `安装包 ${human(installer.size)} 超过 ${davMode ? '坚果云 500 MB' : 'Gitee 100 MB'} 上限。\n` +
         '  按 §14.6 的顺序裁：只带 CLI 真正加载的 DLL → 删 platforms/imageformats/translations → 最大压缩 → 最后才考虑分卷。',
     )
   }
 
+  if (davMode) {
+    if (!/^https:\/\//i.test(assetUrl)) fail('ASSET_URL 必须是 https 链接')
+    // 分享链接对应的是某个固定文件；PUT 必须覆盖同名文件，否则链接仍指向旧版本
+    info(`安装包将覆盖上传到 ${davDir}/${davAssetName}（须与创建分享链接时的文件名一致）`)
+  }
+
   const sha256 = createHash('sha256').update(readFileSync(installer.path)).digest('hex')
   const platformKey = `${process.platform}-${process.arch}`
+  const giteeReleasePage = `https://gitee.com/${repo}/releases/tag/latest`
+  const giteeAssetUrl = `https://gitee.com/${repo}/releases/download/latest/${installer.name}`
 
   const manifest = {
     version,
     pubDate: new Date().toISOString(),
     minSupportedVersion: value('--min-supported') ?? version,
     notes: readNotes(),
-    releasePage: `https://gitee.com/${repo}/releases/tag/latest`,
+    releasePage: davMode ? assetUrl : giteeReleasePage,
     platforms: {
       [platformKey]: {
-        url: `https://gitee.com/${repo}/releases/download/latest/${installer.name}`,
+        url: davMode ? assetUrl : giteeAssetUrl,
         size: installer.size,
         sha256,
       },
@@ -143,7 +198,28 @@ async function main() {
     return
   }
 
-  if (!token) fail('缺少 GITEE_TOKEN')
+  // 所有凭据先校验完再动远端，避免「安装包传上去了、清单没发」
+  if (davMode && (!davUser || !davPassword)) {
+    fail('已配置 ASSET_URL，但 DAV_USER / DAV_APP_PASSWORD 未填：无法上传安装包到坚果云')
+  }
+  if (!token) fail('缺少 GITEE_TOKEN（清单仍需上传到 Gitee latest Release）')
+
+  if (davMode) {
+    info(`上传安装包到坚果云 ${davDir}/${davAssetName}…`)
+    try {
+      await putFile({
+        baseUrl: davUrl,
+        remoteDir: davDir,
+        name: davAssetName,
+        username: davUser,
+        password: davPassword,
+        data: readFileSync(installer.path),
+      })
+    } catch (err) {
+      fail(`坚果云上传失败：${err instanceof Error ? err.message : String(err)}`)
+    }
+    info('安装包已覆盖上传（同名覆盖，分享链接不变）')
+  }
 
   // 取 latest Release
   const releases = await api(`/repos/${repo}/releases`)
@@ -153,7 +229,7 @@ async function main() {
   const latest = releases.body.find((r) => r.tag_name === 'latest')
   if (!latest) fail('目标仓库没有 latest Release，请先运行 scripts/init-release-repo.mjs')
 
-  // 清旧附件：只删本脚本会管理的两类，避免误删别的东西。
+  // 清旧附件：仍清 exe，把双源切换前留在 Gitee 的历史大文件一并清掉。
   // 注意：`releases` 返回的 `assets` 只有 {name, browser_download_url}，**没有 id**，
   // 必须用 attach_files 专用接口才能拿到 id（实测；用 assets.name 当 id 会 404）。
   const assetList = await api(`/repos/${repo}/releases/${latest.id}/attach_files`)
@@ -168,11 +244,11 @@ async function main() {
     info(`删除旧附件 ${a.name} → HTTP ${del.status}`)
   }
 
-  // 上传新附件
-  for (const file of [
-    { name: 'update.json', path: manifestPath },
-    { name: installer.name, path: installer.path },
-  ]) {
+  // 上传新附件：双源模式下 Gitee 只留清单
+  const uploads = davMode
+    ? [{ name: 'update.json', path: manifestPath }]
+    : [{ name: 'update.json', path: manifestPath }, { name: installer.name, path: installer.path }]
+  for (const file of uploads) {
     const form = new FormData()
     form.append('access_token', token)
     form.append('file', new Blob([readFileSync(file.path)]), file.name)
@@ -196,6 +272,21 @@ async function main() {
     fail(`自检失败：拉到的清单版本是 ${body?.version ?? '(无法解析)'}，期望 ${version}`)
   }
   info(`自检通过：匿名可拉到 v${body.version}`)
+
+  if (davMode) {
+    // 分享链接失效（撤销分享/文件被删）只有用户点击时才会发现，这里做一次非致命探测。
+    // 用 HEAD 避免把 90 MB 安装包拉下来；部分分享页不支持 HEAD，故失败只告警不阻断。
+    const hit = await fetch(assetUrl, {
+      method: 'HEAD',
+      redirect: 'follow',
+      signal: AbortSignal.timeout(10_000),
+    }).catch(() => null)
+    if (!hit || hit.status >= 400) {
+      console.warn(`⚠ 分享链接自检未通过（HTTP ${hit?.status ?? '网络错误'}）：确认分享未撤销、文件未被重命名`)
+    } else {
+      info(`分享链接可访问（HTTP ${hit.status}）`)
+    }
+  }
   console.log(`\n✓ 发布完成：${url}`)
 }
 
