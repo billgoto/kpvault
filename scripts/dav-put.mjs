@@ -18,11 +18,25 @@ export function buildDavUrl(baseUrl, remoteDir, name) {
   return [base, ...parts].join('/')
 }
 
-function send(method, url, username, password, { body, headers = {}, timeoutMs = 120_000 } = {}) {
+function send(
+  method,
+  url,
+  username,
+  password,
+  { body, headers = {}, timeoutMs = 120_000, totalBytes = 0, onProgress } = {},
+) {
   return new Promise((resolve, reject) => {
     const u = new URL(url)
     const isHttps = u.protocol === 'https:'
     const fn = isHttps ? httpsRequest : httpRequest
+    let progressTimer = null
+    const stopProgress = () => {
+      if (progressTimer) {
+        clearInterval(progressTimer)
+        progressTimer = null
+      }
+    }
+    const sentBytes = () => Math.min(req?.socket?.bytesWritten ?? 0, totalBytes || Infinity)
     const req = fn(
       {
         method,
@@ -38,11 +52,28 @@ function send(method, url, username, password, { body, headers = {}, timeoutMs =
       },
       (res) => {
         res.resume()
-        res.on('end', () => resolve(res.statusCode ?? 0))
+        res.on('end', () => {
+          stopProgress()
+          resolve(res.statusCode ?? 0)
+        })
       },
     )
-    req.on('timeout', () => req.destroy(new Error('WebDAV 请求超时')))
-    req.on('error', reject)
+    // 坚果云免费账户 WebDAV 上行实测约 50 KB/s，大文件要几十分钟；
+    // 每 30 秒报一次进度，便于区分「在传」和「卡死」。
+    if (onProgress && totalBytes > 0) {
+      progressTimer = setInterval(() => onProgress(sentBytes(), totalBytes), 30_000)
+    }
+    req.on('timeout', () =>
+      req.destroy(
+        new Error(
+          `WebDAV 请求超时（${Math.round(timeoutMs / 1000)}s 内无响应，已发送 ${(sentBytes() / 1024 / 1024).toFixed(1)} MB）`,
+        ),
+      ),
+    )
+    req.on('error', (err) => {
+      stopProgress()
+      reject(err)
+    })
     if (body !== undefined) req.write(body)
     req.end()
   })
@@ -64,10 +95,11 @@ async function ensureDir(baseUrl, remoteDir, username, password) {
 }
 
 /**
- * 覆盖上传。文件名必须与创建分享链接时的文件名完全一致，
- * 否则链接仍指向旧文件，用户会下载到上一个版本。
+ * 覆盖上传。文件名固定（DAV_ASSET_NAME），不换名、不做 MOVE：
+ * 当前是文件夹分享页，同目录还放 KeePassXC 压缩包；保持同名可避免目录里
+ * 残留多个版本的 exe 让用户下错，也不会让已生成的分享链接失效。
  */
-export async function putFile({ baseUrl, remoteDir, name, username, password, data }) {
+export async function putFile({ baseUrl, remoteDir, name, username, password, data, onProgress }) {
   if (!baseUrl || !username || !password || !name) throw new Error('WebDAV 配置不完整')
   if (!/^https?:\/\//i.test(baseUrl)) throw new Error('DAV_URL 必须是 http(s) 地址')
   await ensureDir(baseUrl, remoteDir, username, password)
@@ -79,7 +111,11 @@ export async function putFile({ baseUrl, remoteDir, name, username, password, da
       'Content-Length': String(data.length),
       Overwrite: 'T',
     },
-    timeoutMs: 120_000,
+    // 免费账户上行约 50 KB/s：110 MB 需 30~40 分钟。这是 socket 空闲超时，
+    // 传输中持续有 I/O 就不会触发；留 45 分钟余量。
+    timeoutMs: 45 * 60_000,
+    totalBytes: data.length,
+    onProgress,
   })
   if (status !== 200 && status !== 201 && status !== 204) {
     const hint = status === 403 ? '（检查微信二次验证是否关闭、应用密码是否正确）' : ''

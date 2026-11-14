@@ -5,6 +5,7 @@
  * 双源分发（§14.5）：
  * - update.json  固定放 Gitee latest Release（匿名、URL 恒定；客户端 check.ts 只认这里）；
  * - 安装包 exe   配置了 ASSET_URL 时用 WebDAV PUT 覆盖坚果云同名文件，清单的 url 指向分享页；
+ *                当前用的是 releases **文件夹分享页**，同目录还放 KeePassXC 的 zip 供用户一并下载；
  *                未配置 ASSET_URL 时回退旧链路（exe 一起传 Gitee 附件）。
  *
  * 用法：
@@ -16,7 +17,11 @@
  *   --dry-run           只生成清单并打印，不删旧附件、不上传
  *   --notes "文本"      更新说明（默认从 CHANGELOG.md 第一段取，取不到则留空）
  *   --repo owner/name   覆盖目标仓库（默认读 GITEE_RELEASE_REPO 或 goobill/kpvault-releases）
- *   --asset-url URL     覆盖 .env 的 ASSET_URL（安装包分享页）
+ *   --asset-url URL     覆盖 .env 的 ASSET_URL（安装包所在的分享页，可为文件夹分享）
+ *   --min-supported X   最低支持版本；默认不写入清单（即不阻断任何旧版本升级）。
+ *                       仅在确有破坏性变更、需要分段升级时才手动指定
+ *   --skip-asset-upload 跳过坚果云 WebDAV 上传，假定安装包已由同步客户端覆盖到同名文件；
+ *                       仍会生成清单并发布到 Gitee（供手动同步后使用）
  *
  * 安全约束（§14.5 / §14.7）：
  * - 令牌只从环境变量或 .env 读，不落盘（除本地 .env）、不打印；
@@ -74,6 +79,7 @@ const token = process.env['GITEE_TOKEN']?.trim()
 const repo = (value('--repo') ?? process.env['GITEE_RELEASE_REPO'] ?? 'goobill/kpvault-releases').trim()
 const skipBuild = flag('--skip-build')
 const dryRun = flag('--dry-run')
+const skipAssetUpload = flag('--skip-asset-upload')
 
 const assetUrl = (value('--asset-url') ?? process.env['ASSET_URL'] ?? '').trim()
 const davUser = (process.env['DAV_USER'] ?? '').trim()
@@ -164,8 +170,9 @@ async function main() {
 
   if (davMode) {
     if (!/^https:\/\//i.test(assetUrl)) fail('ASSET_URL 必须是 https 链接')
-    // 分享链接对应的是某个固定文件；PUT 必须覆盖同名文件，否则链接仍指向旧版本
-    info(`安装包将覆盖上传到 ${davDir}/${davAssetName}（须与创建分享链接时的文件名一致）`)
+    // 分享页是文件夹分享：目录里同时提供安装包和 KeePassXC 压缩包。
+    // PUT 仍固定用同名文件覆盖，避免目录里残留多个版本的 exe 让用户下错。
+    info(`安装包将覆盖上传到 ${davDir}/${davAssetName}（固定文件名，分享链接不变）`)
   }
 
   const sha256 = createHash('sha256').update(readFileSync(installer.path)).digest('hex')
@@ -173,10 +180,13 @@ async function main() {
   const giteeReleasePage = `https://gitee.com/${repo}/releases/tag/latest`
   const giteeAssetUrl = `https://gitee.com/${repo}/releases/download/latest/${installer.name}`
 
+  // 默认不设 minSupportedVersion：若误设成当前版本，所有旧客户端都会被判为
+  // too-old 而看不到「打开下载页」主按钮。仅确有破坏性变更时才手动传入。
+  const minSupported = value('--min-supported')?.trim()
   const manifest = {
     version,
     pubDate: new Date().toISOString(),
-    minSupportedVersion: value('--min-supported') ?? version,
+    ...(minSupported ? { minSupportedVersion: minSupported } : {}),
     notes: readNotes(),
     releasePage: davMode ? assetUrl : giteeReleasePage,
     platforms: {
@@ -199,13 +209,17 @@ async function main() {
   }
 
   // 所有凭据先校验完再动远端，避免「安装包传上去了、清单没发」
-  if (davMode && (!davUser || !davPassword)) {
+  if (davMode && !skipAssetUpload && (!davUser || !davPassword)) {
     fail('已配置 ASSET_URL，但 DAV_USER / DAV_APP_PASSWORD 未填：无法上传安装包到坚果云')
   }
   if (!token) fail('缺少 GITEE_TOKEN（清单仍需上传到 Gitee latest Release）')
 
-  if (davMode) {
-    info(`上传安装包到坚果云 ${davDir}/${davAssetName}…`)
+  if (davMode && skipAssetUpload) {
+    info('已跳过坚果云上传：请确认安装包已由同步客户端覆盖到分享链接对应的同名文件')
+  }
+
+  if (davMode && !skipAssetUpload) {
+    info(`上传安装包到坚果云 ${davDir}/${davAssetName}…（免费账户上行较慢，约 30~40 分钟）`)
     try {
       await putFile({
         baseUrl: davUrl,
@@ -214,6 +228,9 @@ async function main() {
         username: davUser,
         password: davPassword,
         data: readFileSync(installer.path),
+        onProgress: (sent, total) => {
+          info(`  上传进度 ${((sent / total) * 100).toFixed(0)}%（${human(sent)} / ${human(total)}）`)
+        },
       })
     } catch (err) {
       fail(`坚果云上传失败：${err instanceof Error ? err.message : String(err)}`)
@@ -276,11 +293,22 @@ async function main() {
   if (davMode) {
     // 分享链接失效（撤销分享/文件被删）只有用户点击时才会发现，这里做一次非致命探测。
     // 用 HEAD 避免把 90 MB 安装包拉下来；部分分享页不支持 HEAD，故失败只告警不阻断。
-    const hit = await fetch(assetUrl, {
+    let hit = await fetch(assetUrl, {
       method: 'HEAD',
       redirect: 'follow',
       signal: AbortSignal.timeout(10_000),
     }).catch(() => null)
+    // 坚果云分享页对 HEAD 返回 501（不支持该方法），但 GET 是正常 200；
+    // GET + Range 兜底，避免每次发版都误报「分享链接失效」。
+    if (!hit || hit.status >= 400) {
+      void hit?.body?.cancel()
+      hit = await fetch(assetUrl, {
+        redirect: 'follow',
+        headers: { Range: 'bytes=0-0' },
+        signal: AbortSignal.timeout(10_000),
+      }).catch(() => null)
+      void hit?.body?.cancel()
+    }
     if (!hit || hit.status >= 400) {
       console.warn(`⚠ 分享链接自检未通过（HTTP ${hit?.status ?? '网络错误'}）：确认分享未撤销、文件未被重命名`)
     } else {
