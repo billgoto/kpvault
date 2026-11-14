@@ -38,6 +38,16 @@ let syncWatcher: SyncWatcher | null = null
 /** 库的本地化根组名，用于把 merge 输出里的绝对路径剥成相对路径 */
 let rootName = ''
 
+/**
+ * 安全取 webContents：窗口 destroy 后访问 BrowserWindow.webContents 会抛
+ * "Object has been destroyed"，退出流程里所有推送都必须先过这里。
+ */
+function liveWebContents() {
+  if (!mainWindow || mainWindow.isDestroyed()) return null
+  const wc = mainWindow.webContents
+  return wc && !wc.isDestroyed() ? wc : null
+}
+
 function applyCsp(): void {
   // dev 需要 localhost + ws（Vite HMR）；生产收紧到 self
   const csp = isDev
@@ -124,6 +134,12 @@ function createWindow(): void {
 
   // 自绘标题栏：不再有最大化状态，也无需推送窗口状态变化
   mainWindow.on('ready-to-show', () => mainWindow?.show())
+
+  // 窗口真正销毁后清空引用：之后 getWebContents() 直接返回 null，
+  // 退出/托盘流程里也不会再碰到已销毁的对象。
+  mainWindow.on('closed', () => {
+    mainWindow = null
+  })
 
   // 关窗默认最小化到托盘（§4.9）；退出流程不受影响
   mainWindow.on('close', (e) => {
@@ -255,14 +271,20 @@ app.whenReady().then(async () => {
       if (isDev) {
         console.log('[sync] 外部变更=%s 冲突副本=%d', st.pendingExternalChange, st.conflicts.length)
       }
-      mainWindow?.webContents.send(CH.pushSyncState, st)
+      try {
+        liveWebContents()?.send(CH.pushSyncState, st)
+      } catch {
+        /* 正在退出：窗口可能在检查之后、发送之前被销毁 */
+      }
     },
   })
 
   registerIpc({
     config,
     session: sessionStore,
-    getWebContents: () => mainWindow?.webContents ?? null,
+    // 退出时 window-all-closed → session.lock() 仍要推送 pushLocked，
+    // 必须走安全取值，不能碰已销毁的窗口。
+    getWebContents: () => liveWebContents(),
     getCli: () => cliStatus,
     setCli: (s) => {
       cliStatus = s

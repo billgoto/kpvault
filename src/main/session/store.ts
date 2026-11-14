@@ -64,7 +64,15 @@ export class SessionStore {
     }
     this.vaultPath = ''
     this.stopTicker()
-    for (const cb of this.listeners) cb(reason)
+    // 锁定是安全动作：通知 UI 失败（窗口已销毁、渲染进程退出）不能中断零化，
+    // 更不能把异常抛回 Electron 事件回调变成未捕获异常弹窗、打断退出流程。
+    for (const cb of this.listeners) {
+      try {
+        cb(reason)
+      } catch (err) {
+        console.warn('[session] onLock 回调异常：', err instanceof Error ? err.message : String(err))
+      }
+    }
   }
 
   private startTicker(): void {

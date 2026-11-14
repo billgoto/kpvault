@@ -96,6 +96,21 @@ const handle = (
 }
 
 export function registerIpc(ctx: IpcContext): void {
+  /**
+   * 主进程 → 渲染进程的推送统一走这里。
+   * 退出/刷新时窗口可能已销毁：访问 webContents.isDestroyed() 或 send() 都可能抛
+   * "Object has been destroyed"（实测退出时 pushLocked 会触发）。通知丢了无副作用，
+   * 但不能把异常抛回 Electron 事件循环、打断退出流程。
+   */
+  const safeSend = (channel: (typeof CH)[keyof typeof CH], payload: unknown): void => {
+    try {
+      const wc = ctx.getWebContents()
+      if (wc && !wc.isDestroyed()) wc.send(channel, payload)
+    } catch {
+      /* 窗口已销毁 / 正在退出：静默跳过 */
+    }
+  }
+
   const parentWindow = (): BrowserWindow | null => {
     const wc = ctx.getWebContents()
     return wc ? BrowserWindow.fromWebContents(wc) : null
@@ -229,7 +244,7 @@ export function registerIpc(ctx: IpcContext): void {
       if (r.ok) {
         ctx.sync?.markSelfWrite()
         // 推给渲染进程：浏览器扩展/托盘等"本窗口之外"的写入，界面不会自动知道
-        ctx.getWebContents()?.send(CH.pushEntries, r.entries)
+        safeSend(CH.pushEntries, r.entries)
 
         // 写库成功后把主库推到 WebDAV。**不 await**：网盘慢或挂掉都不能拖住写操作，
         // 失败只体现在同步状态里，本地写入已经完成且有写前备份。
@@ -486,7 +501,7 @@ export function registerIpc(ctx: IpcContext): void {
 
       const result: UnlockResult = { ok: true, entries, kdf, ...(backupAlarm ? { backupAlarm } : {}) }
       // 只在"别人替我解开"时才推：渲染进程自己发起的解锁已经从返回值拿到了同样的东西
-      if (notifyRenderer) ctx.getWebContents()?.send(CH.pushUnlocked, result)
+      if (notifyRenderer) safeSend(CH.pushUnlocked, result)
       return result
     } catch (err) {
       secret.fill(0)
@@ -670,7 +685,7 @@ export function registerIpc(ctx: IpcContext): void {
     // 逐条 mv 每条都是一次解密，条目多时会很慢 → 必须把进度推给界面
     const push = (done: number, total: number, current: string): void => {
       const payload: ProgressEvent = { label: '正在重命名分组（逐条移动）', done, total, current }
-      ctx.getWebContents()?.send(CH.pushProgress, payload)
+      safeSend(CH.pushProgress, payload)
     }
 
     const r = await withSecret((secret) =>
@@ -732,7 +747,7 @@ export function registerIpc(ctx: IpcContext): void {
     }
 
     ctx.sync?.markSelfWrite()
-    ctx.getWebContents()?.send(CH.pushEntries, ctx.getEntries())
+    safeSend(CH.pushEntries, ctx.getEntries())
   }
 
   const davSyncer = new RemoteSyncer(
@@ -807,7 +822,7 @@ export function registerIpc(ctx: IpcContext): void {
   }
 
   const pushWebdav = (): void => {
-    ctx.getWebContents()?.send(CH.pushWebdavState, webdavSnapshot())
+    safeSend(CH.pushWebdavState, webdavSnapshot())
   }
 
   /** 取一次解密后的凭据；没有密码就直接返回 null（不拿空密码去连） */
@@ -1212,7 +1227,7 @@ export function registerIpc(ctx: IpcContext): void {
     }
 
     updateState = { ...updateState, enabled: true, status: 'checking' }
-    ctx.getWebContents()?.send(CH.pushUpdateState, updateState)
+    safeSend(CH.pushUpdateState, updateState)
 
     const r = await checkForUpdate({
       baseUrl: cfg.baseUrl,
@@ -1240,7 +1255,7 @@ export function registerIpc(ctx: IpcContext): void {
       console.warn('[update] 自动检查失败：%s', r.message)
     }
     console.log('[update] %s → status=%s latest=%s', manual ? '手动' : '自动', r.status, r.latest ?? '-')
-    ctx.getWebContents()?.send(CH.pushUpdateState, updateState)
+    safeSend(CH.pushUpdateState, updateState)
     return updateState
   }
 
@@ -1563,6 +1578,6 @@ export function registerIpc(ctx: IpcContext): void {
   // 锁定时：清空索引 + 通知渲染进程清空内存视图（§3.2 / D5）
   ctx.session.onLock((reason: LockReason) => {
     ctx.setEntries([])
-    ctx.getWebContents()?.send(CH.pushLocked, { reason })
+    safeSend(CH.pushLocked, { reason })
   })
 }
