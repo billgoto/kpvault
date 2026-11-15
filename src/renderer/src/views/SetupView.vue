@@ -28,8 +28,8 @@ const session = useSessionStore()
   <section v-else-if="!session.unlocked && !session.target.exists && !session.createPath" class="panel">
     <h2>还没有数据库</h2>
     <p class="muted">
-      数据库是一个加密的 <code>.kdbx</code> 文件，位置固定为安装目录的
-      <code>data/main.kdbx</code>。点「创建数据库」会在这里新建；如果它已经存在，直接解锁就行。
+      数据库是一个加密的 <code>.kdbx</code> 文件，位置固定为
+      <code>%APPDATA%\KPVault\data\main.kdbx</code>（升级或卸载都不会删除）。点「创建数据库」会在这里新建；如果它已经存在，直接解锁就行。
     </p>
     <div class="row wrap">
       <button class="primary" :disabled="ui.busy" @click="session.startCreate">创建数据库</button>

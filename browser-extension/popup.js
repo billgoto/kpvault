@@ -49,6 +49,12 @@ function setStatus(text, cls = 'muted') {
   el.className = cls
 }
 
+/** 只在「连不上本机应用（OFFLINE）」时露出启动按钮，其它状态一律收起 */
+function showLaunch(on) {
+  const el = $('launchBox')
+  if (el) el.classList.toggle('hidden', !on)
+}
+
 function showPair(message, fromMain) {
   $('pair').classList.remove('hidden')
   $('browser').classList.add('hidden')
@@ -381,6 +387,7 @@ async function pushRecent(path) {
  */
 async function doSync(force, { autoUnlockView = true } = {}) {
   showError('')
+  showLaunch(false)
   const r = await rpc('sync', { force })
 
   if (r?.ok) {
@@ -420,14 +427,22 @@ async function doSync(force, { autoUnlockView = true } = {}) {
   }
 
   render()
-  setStatus('未连接 KPVault · 列表来自缓存（填充需先启动应用）', 'err')
+  // 端口自动修正成功说明应用其实在跑，这时该点「刷新列表」而不是再拉起一个进程
+  if (r?.portFixed) {
+    $('port').value = String(r.portFixed)
+    setStatus(`端口已自动修正为 ${r.portFixed} · 点「刷新列表」连接`, 'err')
+  } else {
+    setStatus('未连接 KPVault · 列表来自缓存（点下方按钮启动应用）', 'err')
+  }
   showError(r?.message || '')
+  showLaunch(!r?.portFixed)
 }
 
 /* ---------------- 初始化 ---------------- */
 
 async function init() {
   showError('')
+  showLaunch(false)
   await loadStore()
 
   let [tab] = await chrome.tabs.query({ active: true, currentWindow: true })
@@ -480,6 +495,30 @@ $('repair').addEventListener('click', () => {
 $('cancelPair').addEventListener('click', () => void init())
 
 $('sync').addEventListener('click', () => void doSync(true))
+
+/** 只启动应用：成功/失败都只更新状态与索引，绝不自动续做填充（v1.43） */
+$('launch').addEventListener('click', async () => {
+  const btn = $('launch')
+  btn.disabled = true
+  showError('')
+  setStatus('正在启动 KPVault…（若浏览器弹出确认框，请点「打开」）')
+  try {
+    const r = await rpc('launch')
+    if (r?.ok) {
+      setStatus('KPVault 已启动', 'ok')
+      await doSync(false)
+    } else {
+      setStatus('未能确认启动', 'err')
+      showError(r?.message || '')
+    }
+  } catch {
+    // 外部协议确认框会让 popup 失焦关闭，收不到回执是常态：后台轮询仍在跑，
+    // 下次打开弹窗会自动重新同步；不在这里做任何自动填充。
+    setStatus('已请求启动 KPVault，请稍后点「刷新列表」确认')
+  } finally {
+    btn.disabled = false
+  }
+})
 
 /**
  * 兜底的手动保存入口。

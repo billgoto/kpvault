@@ -18,6 +18,18 @@ const CACHE_KEY = 'cache'
 const PENDING_KEY = 'pendingSave'
 const PENDING_TTL = 60_000
 
+/**
+ * 端口自愈（v1.45）。主进程已取消顺延、端口固定，这里只兜两种存量情况：
+ * 旧版把顺延后的端口写进了应用 config.json；或用户在扩展里手填过端口。
+ * 扫描 47823-47832 只是**兜底**，正常路径不会再触发。
+ */
+const PORT_SCAN_FIRST = 47823
+const PORT_SCAN_LAST = 47832
+const PORT_SCAN_TIMEOUT_MS = 600
+const PORT_SCAN_COOLDOWN_MS = 2000
+let portScanInFlight = null
+let lastPortScanAt = 0
+
 async function getConfig() {
   const stored = await chrome.storage.local.get(DEFAULTS)
   return {
@@ -26,30 +38,169 @@ async function getConfig() {
   }
 }
 
+/**
+ * 发一次 RPC。`token` 为空时**不发送 Authorization** —— 端口探测会打到 9 个
+ * 未知端口，带令牌等于主动把凭据交给任何监听者（明文密码就靠这道门槛）。
+ */
+async function request(port, token, type, payload, timeoutMs = 0) {
+  const ctrl = new AbortController()
+  const timer = timeoutMs > 0 ? setTimeout(() => ctrl.abort(), timeoutMs) : null
+  try {
+    const headers = { 'Content-Type': 'application/json' }
+    if (token) headers.Authorization = `Bearer ${token}`
+    const res = await fetch(`http://127.0.0.1:${port}/rpc`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ type, ...payload }),
+      ...(timeoutMs > 0 ? { signal: ctrl.signal } : {}),
+    })
+    let body = null
+    try {
+      body = await res.json()
+    } catch {
+      /* 非 JSON：不是 KPVault 桥 */
+    }
+    return { status: res.status, body }
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+/**
+ * 判断某端口上是不是 KPVault 桥：不带令牌发 hello，真桥会在 Origin / 令牌校验处
+ * 返回 403 BAD_ORIGIN 或 401 BAD_TOKEN（取决于这次 fetch 有没有带 Origin 头）。
+ * 这两个 code 是 KPVault 专有响应，普通服务给不出来。
+ */
+async function probePort(port) {
+  try {
+    const r = await request(port, '', 'hello', {}, PORT_SCAN_TIMEOUT_MS)
+    const code = r.body?.code
+    return (
+      (r.status === 200 && r.body?.app === 'kpvault') ||
+      code === 'BAD_TOKEN' ||
+      code === 'BAD_ORIGIN'
+    )
+  } catch {
+    return false
+  }
+}
+
+async function findBridgePort(currentPort) {
+  const candidates = []
+  for (let p = PORT_SCAN_FIRST; p <= PORT_SCAN_LAST; p += 1) {
+    if (p !== currentPort) candidates.push(p)
+  }
+  const hits = await Promise.all(
+    candidates.map(async (port) => ({ port, hit: await probePort(port) })),
+  )
+  return hits.find((x) => x.hit)?.port ?? null
+}
+
+/** 命中即写回 storage；冷却 + 去重，避免轮询里反复扫 10 个端口 */
+async function recoverPort(currentPort) {
+  if (portScanInFlight) return null
+  if (Date.now() - lastPortScanAt < PORT_SCAN_COOLDOWN_MS) return null
+  lastPortScanAt = Date.now()
+  portScanInFlight = (async () => {
+    try {
+      const found = await findBridgePort(currentPort)
+      if (found == null) return null
+      await chrome.storage.local.set({ port: found })
+      return found
+    } finally {
+      portScanInFlight = null
+    }
+  })()
+  return portScanInFlight
+}
+
 async function rpc(type, payload = {}) {
   const { port, token } = await getConfig()
   if (!token) {
     return { ok: false, code: 'NO_TOKEN', message: '还没有配对：请在扩展弹窗里粘贴 KPVault 设置页的令牌' }
   }
+
+  let r
   try {
-    const res = await fetch(`http://127.0.0.1:${port}/rpc`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ type, ...payload }),
-    })
-    if (res.status === 401) {
-      return { ok: false, code: 'BAD_TOKEN', message: '令牌无效，请重新配对' }
-    }
-    return await res.json()
+    r = await request(port, token, type, payload)
   } catch {
+    // 连不上：扫一次看桥是不是漂到了别的端口。命中只写回 storage、不重试本次请求
+    // （不把带令牌的请求直接发到刚探测到的端口）；下一次请求自然会用新端口。
+    const found = await recoverPort(port).catch(() => null)
     return {
       ok: false,
       code: 'OFFLINE',
-      message: `连不上本机应用（127.0.0.1:${port}）：请确认 KPVault 正在运行且已开启浏览器填充`,
+      ...(found ? { portFixed: found } : {}),
+      message: found
+        ? `连不上 127.0.0.1:${port}，但检测到 KPVault 桥在端口 ${found}，已自动改好端口，请点「刷新列表」重试`
+        : `连不上本机应用（127.0.0.1:${port}）：应用没运行时点「启动 KPVault」；已运行则检查「设置 → 浏览器填充」里本地桥是否启用、端口是否一致`,
     }
+  }
+
+  if (r.status === 401) {
+    return { ok: false, code: 'BAD_TOKEN', message: '令牌无效，请重新配对' }
+  }
+  return r.body ?? { ok: false, code: 'BAD_RESPONSE', message: '本机应用返回了非 JSON 响应' }
+}
+
+/* ---------------- 从扩展拉起应用（v1.43） ---------------- */
+
+/**
+ * 扩展不能直接执行本地 exe，只能借系统已注册的 kpvault:// 协议。协议由安装期
+ * NSIS 脚本注册，URL 固定为 kpvault://launch、**不带任何参数**；应用侧不解析它，
+ * 只当启动信号（任何网页都能触发这个 scheme）。
+ *
+ * 轮询放在 SW 而不在 popup：Chrome 弹「打开 KPVault？」确认框时 popup 会失焦关闭，
+ * 但 SW 里这条消息通道还没断，轮询能跑完；用户下次打开 popup 会自然重新 sync。
+ * 只负责启动，不自动续做填充。
+ */
+const LAUNCH_URL = 'kpvault://launch'
+const LAUNCH_POLL_MS = 600
+const LAUNCH_TIMEOUT_MS = 15_000
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+async function launchApp() {
+  let tabId = null
+  try {
+    // 后台标签页触发外部协议，active:false 不抢用户当前页面
+    const tab = await chrome.tabs.create({ url: LAUNCH_URL, active: false })
+    tabId = tab?.id ?? null
+  } catch {
+    return {
+      ok: false,
+      code: 'LAUNCH_BLOCKED',
+      message: '浏览器没能调用 kpvault:// 协议：请确认安装的是带协议注册的安装版（开发模式无效）。',
+    }
+  }
+
+  const deadline = Date.now() + LAUNCH_TIMEOUT_MS
+  let connected = false
+  while (Date.now() < deadline) {
+    await sleep(LAUNCH_POLL_MS)
+    const hello = await rpc('hello')
+    if (hello?.ok) {
+      connected = true
+      break
+    }
+  }
+
+  // 触发外部协议后 Chrome 常留下一个空白标签页，轮询结束再收掉
+  if (tabId != null) {
+    try {
+      await chrome.tabs.remove(tabId)
+    } catch {
+      /* 已被 Chrome 关掉 */
+    }
+  }
+
+  if (connected) return { ok: true, message: 'KPVault 已启动' }
+  return {
+    ok: false,
+    code: 'LAUNCH_TIMEOUT',
+    message:
+      '已请求启动，但 15 秒内仍连不上。请在 Chrome 的确认框里点「打开」；若应用已启动，' +
+      '检查「设置 → 浏览器填充」里本地桥是否启用、端口是否与扩展一致（默认 47823；端口不一致时扩展会自动探测修正）。',
   }
 }
 
@@ -243,6 +394,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse(r)
           return
         }
+        /** 应用未启动时拉起它：只启动，不自动续做填充（v1.43） */
+        case 'launch': {
+          const r = await launchApp()
+          // 外部协议确认框会让 popup 失焦关闭，此时回执通道已断；
+          // 轮询本身在 SW 里已经跑完，结果不必回传。
+          try {
+            sendResponse(r)
+          } catch {
+            /* popup 已关闭 */
+          }
+          return
+        }
+
         case 'cache':
           sendResponse({ ok: true, cache: await readCache() })
           return

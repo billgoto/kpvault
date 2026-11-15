@@ -187,7 +187,7 @@ export interface WebDavSettings {  enabled: boolean
 /** 浏览器填充桥状态 */
 export interface BrowserBridgeState {
   enabled: boolean
-  /** 实际监听端口（未启用时为 0） */
+  /** 固定监听端口（v1.45 起不再顺延；桥未运行时也是配置值，供复制粘贴到扩展） */
   port: number
   /** 配对令牌（设置页展示，供粘贴到扩展） */
   token: string

@@ -190,6 +190,17 @@
     <div id="status" class="muted">正在连接…</div>
     <div id="error" class="err"></div>
 
+    <!-- 应用未启动（OFFLINE）：只负责拉起，不自动续做填充（v1.43） -->
+    <div id="launchBox" class="hidden">
+      <div class="row">
+        <button class="primary" id="launch">启动 KPVault</button>
+      </div>
+      <p class="muted" style="margin: 6px 0 0">
+        浏览器会弹「打开 KPVault？」确认框，请点「打开」。仅启动应用、不会自动填充；
+        需安装版（开发模式未注册协议）。
+      </p>
+    </div>
+
     <!-- 未配对 -->
     <div id="pair" class="hidden">
       <p class="muted" id="pairHint">
@@ -200,7 +211,10 @@
         <button class="primary" id="saveToken">保存并连接</button>
         <button id="cancelPair" class="hidden">返回</button>
       </div>
-      <p class="muted">端口 <input id="port" style="width: 80px" value="47823" /></p>
+      <p class="muted">
+        端口 <input id="port" style="width: 80px" value="47823" />
+        （应用端口固定，默认 47823，以「设置 → 浏览器填充」显示的为准；连不上时会自动探测修正）
+      </p>
     </div>
 
     <!-- 解锁：整屏视图，不与账号列表混排（v1.28） -->

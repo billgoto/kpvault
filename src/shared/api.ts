@@ -101,7 +101,7 @@ export interface VaultApi {
     /** 取建库路径：参数已无意义，主进程一律返回固定位置（v1.37） */
     pickNewPath(useDefault?: boolean): Promise<{ ok: true; path: string } | { ok: false; reason: string }>
     /**
-     * 已废弃（v1.37）：库位置固定为安装目录 `data/main.kdbx`，主进程一律返回拒绝原因。
+     * 已废弃（v1.37；v1.44 起位置改为 `{userData}/data/main.kdbx`）：库位置固定，主进程一律返回拒绝原因。
      * 保留通道只为兼容旧前端，新代码不该调用。
      */
     pickExisting(): Promise<{ ok: true; path: string } | { ok: false; reason: string }>

@@ -1,4 +1,4 @@
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { EntrySummary } from '../../shared/types'
 
 /**
@@ -180,12 +180,16 @@ export interface StartBridgeOptions {
    * 完全是两个值，用户无论怎么复制都必然 401（已踩过）。令牌的唯一来源只能是配置。
    */
   token: string
-  /** 从 47823 开始尝试，被占用则顺延 */
+  /** 固定监听端口（默认 47823；传 0 由系统分配，仅供测试）。被占用直接报错，不再顺延 */
   preferredPort?: number
 }
 
 /**
- * 启动桥。端口从 47823 起尝试最多 10 个（被占用时顺延），实际端口通过返回值交给 UI 展示。
+ * 启动桥。**固定监听一个端口**（v1.45）。
+ *
+ * 早期实现从 preferredPort 起顺延最多 10 个，并把实际端口写回 config.json；但扩展的
+ * 端口是另一份独立存储（chrome.storage.local），从协议拉起第二实例时会稳定触发顺延，
+ * 漂移一次扩展就永久连不上。现在被占用直接抛 `PORT_IN_USE`，由设置页给出明确指引。
  */
 export async function startBridge(deps: BrowserBridgeDeps, opts: StartBridgeOptions): Promise<BridgeHandle> {
   const token = (opts.token ?? '').trim()
@@ -376,36 +380,42 @@ export async function startBridge(deps: BrowserBridgeDeps, opts: StartBridgeOpti
     }
   }
 
-  let server: Server | null = null
-  let port = preferredPort
+  // 只绑定回环地址：不暴露到局域网
+  const s = createServer((req, res) => {
+    void handler(req, res)
+  })
+  // 用对象承载错误：赋值发生在 Promise 回调里，直接 let 会被 TS 控制流窄化成 never
+  const bind: { err: NodeJS.ErrnoException | null } = { err: null }
+  const ok = await new Promise<boolean>((resolve) => {
+    s.once('error', (err: NodeJS.ErrnoException) => {
+      bind.err = err
+      resolve(false)
+    })
+    s.listen(preferredPort, '127.0.0.1', () => resolve(true))
+  })
 
-  for (let i = 0; i < 10; i += 1) {
-    const candidate = preferredPort + i
-    const s = createServer((req, res) => {
-      void handler(req, res)
-    })
-    // 只绑定回环地址：不暴露到局域网
-    const ok = await new Promise<boolean>((resolve) => {
-      s.once('error', () => resolve(false))
-      s.listen(candidate, '127.0.0.1', () => resolve(true))
-    })
-    if (ok) {
-      server = s
-      // listen(0) 由系统分配端口，必须从 address() 取真实值（记录 candidate 会得到 0）
-      const addr = s.address()
-      port = typeof addr === 'object' && addr ? addr.port : candidate
-      break
-    }
+  if (!ok) {
+    const occupied = bind.err?.code === 'EADDRINUSE'
+    const err = new Error(
+      occupied
+        ? `端口 ${preferredPort} 已被占用：通常是还有另一个 KPVault 进程在跑（托盘里退出即可）；` +
+            '也可能是别的程序占了端口，请在应用设置里确认端口并与扩展保持一致'
+        : `无法监听端口 ${preferredPort}（${bind.err?.code ?? '未知错误'}）：${bind.err?.message ?? ''}`,
+    ) as Error & { code?: string }
+    err.code = occupied ? 'PORT_IN_USE' : 'PORT_BIND_FAILED'
+    throw err
   }
 
-  if (!server) throw new Error('无法监听本地端口（47823-47832 都被占用）')
+  // listen(0) 由系统分配端口，必须从 address() 取真实值（记录 preferredPort 会得到 0）
+  const addr = s.address()
+  const port = typeof addr === 'object' && addr ? addr.port : preferredPort
 
   return {
     port,
     token,
     close: () =>
       new Promise<void>((resolve) => {
-        server?.close(() => resolve())
+        s.close(() => resolve())
       }),
   }
 }

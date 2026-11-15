@@ -136,7 +136,7 @@ export const useSessionStore = defineStore('session', () => {
     }
   }
 
-  /** 用默认路径进入建库流程：安装目录/data/main.kdbx，不再弹"另存为" */
+  /** 用默认路径进入建库流程：{userData}/data/main.kdbx，不再弹"另存为" */
   async function startCreate(): Promise<void> {
     ui.error = ''
     try {

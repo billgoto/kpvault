@@ -1,5 +1,5 @@
 import { app, BrowserWindow, globalShortcut, Menu, powerMonitor, session as electronSession, shell } from 'electron'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { CliStatus, EntrySummary } from '../shared/types'
 import { ConfigStore } from './config/store'
 import { SessionStore } from './session/store'
@@ -11,8 +11,27 @@ import { CH } from '../shared/channels'
 
 const isDev = !app.isPackaged
 
+/**
+ * 开发态隔离 userData（v1.44）。
+ * Electron 默认按 productName 取名，开发态与打包版共用 `%APPDATA%\KPVault`。库位置改成
+ * userData 之后，跑一次 `npm run dev` 就会把生产 config.json 的 vaultPath 钉到开发路径，
+ * 两边互相覆盖。这里把开发态整体挪到 `%APPDATA%\KPVault-dev`（配置、备份、库一并隔离）。
+ * 必须在任何 `app.getPath('userData')` 之前调用 —— ConfigStore 在 whenReady 里才创建。
+ */
+if (isDev) {
+  app.setPath('userData', join(dirname(app.getPath('userData')), 'KPVault-dev'))
+}
+
 // 单实例：第二个实例把已有窗口顶到前面（§3.4）
-if (!app.requestSingleInstanceLock()) {
+//
+// v1.45 修复：拿不到锁的第二实例**绝不能做任何初始化**。
+// app.quit() 是异步的，既不阻断后续顶层代码，也不保证 app.whenReady() 不 resolve；
+// 早期版本这里只写了一句 quit，从 kpvault://launch 拉起的第二实例照样走完
+// registerIpc → ensureBridge：发现端口被第一实例占着就顺延 +1 并写回 config.json，
+// 而扩展的端口是独立存储，于是永久失联（每点一次启动按钮端口涨一号）。
+// 现在所有顶层 app 事件与启动流程都显式加 gotTheLock 守卫。
+const gotTheLock = app.requestSingleInstanceLock()
+if (!gotTheLock) {
   app.quit()
 }
 
@@ -251,10 +270,14 @@ function applyGlobalShortcut(on: boolean): boolean {
 }
 
 app.on('second-instance', () => {
+  if (!gotTheLock) return
   showWindow()
 })
 
 app.whenReady().then(async () => {
+  // 第二实例可能在 app.quit() 生效前仍收到 ready：立刻返回，不创建配置/窗口/托盘/本地桥。
+  if (!gotTheLock) return
+
   // 不显示 Electron 默认的 File / Edit / View / Window / Help 菜单栏；
   // 菜单附带的编辑快捷键由 installEditShortcuts() 在窗口侧补回
   Menu.setApplicationMenu(null)
@@ -386,15 +409,18 @@ app.whenReady().then(async () => {
 })
 
 app.on('window-all-closed', () => {
+  if (!gotTheLock) return
   sessionStore.lock('manual')
   if (process.platform !== 'darwin') app.quit()
 })
 
 app.on('before-quit', () => {
+  if (!gotTheLock) return
   quitting = true
 })
 
 app.on('will-quit', () => {
+  if (!gotTheLock) return
   sessionStore.lock('manual')
   if (clipboardTimer.id) clearTimeout(clipboardTimer.id)
   globalShortcut.unregisterAll()
@@ -405,6 +431,6 @@ app.on('will-quit', () => {
 // 渲染进程若被强制刷新，会话也一并作废（避免"界面还在但密钥已丢"的中间态）
 app.on('web-contents-created', (_e, contents) => {
   contents.on('did-start-navigation', (_ev, _url, isInPlace, isMainFrame) => {
-    if (isMainFrame && !isInPlace) sessionStore.lock('manual')
+    if (gotTheLock && isMainFrame && !isInPlace) sessionStore.lock('manual')
   })
 })

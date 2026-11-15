@@ -196,6 +196,14 @@ export const useSettingsStore = defineStore('settings', () => {
     ui.flash(r.ok ? '令牌已复制（共 64 个字符）' : (r.message ?? '复制失败'))
   }
 
+  /** 端口固定后，扩展里填错端口是唯一的失联原因：给个一键复制避免手抄 */
+  async function copyBrowserPort(): Promise<void> {
+    const port = browser.value?.port
+    if (!port) return
+    const r = await window.api.vault.copyText(String(port))
+    ui.flash(r.ok ? `端口 ${port} 已复制，粘贴到扩展「重新配对」的端口输入框` : (r.message ?? '复制失败'))
+  }
+
   function openExtensionFolder(): void {
     void window.api.vault.openExtensionFolder()
   }
@@ -275,6 +283,7 @@ export const useSettingsStore = defineStore('settings', () => {
     onBrowserToggle,
     regenBrowserToken,
     copyBrowserToken,
+    copyBrowserPort,
     openExtensionFolder,
     refreshUpdateState,
     checkUpdate,

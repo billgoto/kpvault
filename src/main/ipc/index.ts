@@ -8,6 +8,7 @@ import type {
   SettingsPatch, SyncState, UnlockResult, UpdateState, VaultTarget, WebDavPatch, WebDavSettings,
 } from '../../shared/types'
 import type { ConfigStore } from '../config/store'
+import { fixedVaultPath as resolveFixedVaultPath, resolveVaultSource, vaultKeepDir } from '../config/paths'
 import type { SessionStore } from '../session/store'
 import { detectCli, findCliInDir, probeCli } from '../cli/locator'
 import { buildIndex, checkKdf, VaultError, type IndexResult } from '../vault'
@@ -351,20 +352,28 @@ export function registerIpc(ctx: IpcContext): void {
   // ---------- 库文件定位 ----------
 
   /**
-   * 主库位置**固定**为 `<安装目录>/data/main.kdbx`（v1.37）。
+   * 主库位置**固定**为 `{userData}/data/main.kdbx`（v1.44）。
    *
    * 为什么不再让用户自己选：库要是落在同步盘里，本应用的 WebDAV 同步会和那个同步工具
    * 各写一份、互相覆盖；而主库是全量密码，一次覆盖就可能丢数据。
    * 固定一个位置之后，"同步"这件事只有一条链路。
    *
-   * 打包后安装目录 = exe 所在目录；开发态用项目根目录，避免落到 node_modules/electron/dist 下。
+   * v1.37 ~ v0.2.2 曾固定在 `<安装目录>/data/main.kdbx`，但 NSIS 升级会先跑旧卸载器
+   * `RMDir /r $INSTDIR`，把安装目录连库一起删掉（详见 config/paths.ts）。v1.44 起移到
+   * userData；开发态 userData 已在 main/index.ts 隔离到 `KPVault-dev`，无需在这里分支。
    */
-  const fixedVaultPath = (): string =>
-    join(app.isPackaged ? dirname(app.getPath('exe')) : app.getAppPath(), 'data', 'main.kdbx')
+  const fixedVaultPath = (): string => resolveFixedVaultPath(app.getPath('userData'))
 
   /**
-   * 启动时把配置钉到固定路径。
-   * 老配置指向别处且文件真存在时，**先复制过去再改配置** —— 迁移失败就保持原样，
+   * 启动时把配置钉到固定路径，并尽力把旧库搬过来（v1.44）。
+   *
+   * 来源优先级见 `resolveVaultSource()`：固定位置已有（安装期预迁移已落位）→ 不动；
+   * 否则优先复制配置里记的旧路径（v0.2.2 的安装目录 data/main.kdbx），其次回捞卸载
+   * 保护暂存（`--delete-app-data` 场景）。
+   *
+   * 与 v1.37 的差别：**没有可搬的旧库时也要把配置钉到 fixed**。因为 vaultCreate /
+   * restoreBackup / webdavDownloadVault 全部写 `fixedVaultPath()`，配置若留在已失效的
+   * 旧安装目录上，会出现「恢复完了却还是读不到」。只有「有来源但复制失败」才保持原配置，
    * 宁可这次不生效，也不能让用户以为库丢了。
    */
   const ensureVaultPath = (): void => {
@@ -379,10 +388,11 @@ export function registerIpc(ctx: IpcContext): void {
       return
     }
 
-    if (cur && existsSync(cur) && !existsSync(fixed)) {
+    const src = resolveVaultSource(fixed, cur, vaultKeepDir(app.getPath('userData')), existsSync)
+    if (src) {
       try {
-        copyFileSync(cur, fixed)
-        console.log('[vault] 旧库已迁移到固定位置：%s', fixed)
+        copyFileSync(src, fixed)
+        console.log('[vault] 旧库已迁移到固定位置：%s → %s', src, fixed)
       } catch (err) {
         console.warn('[vault] 迁移旧库失败，保持原配置：%s', err instanceof Error ? err.message : err)
         return
@@ -409,7 +419,7 @@ export function registerIpc(ctx: IpcContext): void {
     } catch {
       return {
         ok: false,
-        reason: `无法创建数据目录：${dir}。程序可能装在受保护目录，请以管理员身份运行`,
+        reason: `无法创建数据目录：${dir}。请确认当前 Windows 账户对 %APPDATA% 有写权限`,
       }
     }
     if (existsSync(fixed)) {
@@ -1013,7 +1023,8 @@ export function registerIpc(ctx: IpcContext): void {
     const { token, plain, error } = await browserToken()
     return {
       enabled: cfg.enabled,
-      port: bridge?.port ?? 0,
+      // 固定端口：桥没起来时也返回配置值，设置页才能显示「该填到扩展里的端口」
+      port: bridge?.port ?? cfg.port,
       token,
       tokenPlain: plain,
       running: Boolean(bridge),
@@ -1123,14 +1134,14 @@ export function registerIpc(ctx: IpcContext): void {
         await bridge.close()
         bridge = null
       }
-      return await bridgeSnapshot({ enabled: false, running: false, port: 0 })
+      return await bridgeSnapshot({ enabled: false, running: false })
     }
     if (bridge) return await bridgeSnapshot()
 
     // 令牌是桥唯一接受的值，必须与设置页展示的完全一致（之前桥自己 makeToken 导致永远 401）
     const { token, error } = await browserToken()
     if (!token) {
-      return await bridgeSnapshot({ enabled: true, running: false, port: 0, message: error ?? '配对令牌为空' })
+      return await bridgeSnapshot({ enabled: true, running: false, message: error ?? '配对令牌为空' })
     }
 
     try {
@@ -1150,9 +1161,8 @@ export function registerIpc(ctx: IpcContext): void {
         },
         { token, preferredPort: cfg.port },
       )
-      if (bridge.port !== cfg.port) {
-        ctx.config.patch({ browser: { ...cfg, port: bridge.port } })
-      }
+      // v1.45：端口固定，绝不再写回 config.json。旧实现顺延后把新端口存进配置，
+      // 扩展的端口却在 chrome.storage.local 里，两边一旦错开就永久失联。
       // 只打印端口与令牌长度，绝不打印令牌本身
       console.log('[browser] 本地桥已启动 port=%d token长度=%d', bridge.port, bridge.token.length)
       return await bridgeSnapshot()
@@ -1162,7 +1172,6 @@ export function registerIpc(ctx: IpcContext): void {
       return await bridgeSnapshot({
         enabled: true,
         running: false,
-        port: 0,
         message: err instanceof Error ? err.message : '启动本地桥失败',
       })
     }

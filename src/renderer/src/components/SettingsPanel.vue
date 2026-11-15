@@ -131,10 +131,18 @@ const st = useSettingsStore()
         <span>启用本地桥</span>
         <input type="checkbox" :checked="st.browser?.enabled" @change="st.onBrowserToggle" />
       </label>
+      <div class="setting">
+        <span>本地端口</span>
+        <div class="token-row">
+          <code class="token">{{ st.browser?.port ?? '—' }}</code>
+          <button class="mini" @click="st.copyBrowserPort">复制</button>
+        </div>
+      </div>
       <p class="hint-line">
-        端口 {{ st.browser?.running ? st.browser.port : '—' }}
-        {{ st.browser?.running ? '（运行中）' : '（未运行）' }}
+        {{ st.browser?.running ? '运行中' : '未运行' }}。端口固定、不会自动顺延 —— 悄悄换端口会让扩展永久连不上；
+        被占用时请在下方看报错并处理占用程序。扩展「重新配对」里的端口必须与此处一致（默认 47823）。
       </p>
+      <p v-if="st.browser?.message && !st.browser?.running" class="warn">{{ st.browser.message }}</p>
 
       <label class="setting">
         <span>填充前在应用内确认</span>
@@ -182,7 +190,7 @@ const st = useSettingsStore()
         <dd class="mono">{{ st.settings?.vaultPath || '未配置' }}</dd>
       </dl>
       <p class="hint-line">
-        位置固定（安装目录 <code>data/main.kdbx</code>），不支持更换 —— 避免和网盘同步互相覆盖。
+        位置固定为 <code>%APPDATA%\KPVault\data\main.kdbx</code>，不支持更换 —— 升级/卸载都不会删除，也避免和网盘同步互相覆盖。
       </p>
     </section>
   </div>
