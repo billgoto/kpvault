@@ -125,15 +125,25 @@ async function api(path, init = {}) {
   return { status: res.status, body }
 }
 
-function findInstaller() {
+/**
+ * 选出本次要发的安装包。
+ *
+ * **必须按 package.json 的版本号匹配文件名**，不能按「体积最大」挑：dist 里通常还留着
+ * 上一版的 exe，而相邻版本往往只差几十 KB —— 2026-11 发 0.2.3 时 dist 里的
+ * `KPVault-0.2.0-setup.exe` 只比新包小 10 KB，按体积挑几乎必然发错包。
+ * 找不到匹配版本时**报错而不是退让**：宁可不发，也不能把旧版本当新版推给用户。
+ */
+function findInstaller(version) {
   const dist = join(process.cwd(), 'dist')
-  if (!existsSync(dist)) return null
+  if (!existsSync(dist)) return { installer: null, stale: [] }
   const files = readdirSync(dist)
     .filter((f) => /\.(exe|AppImage)$/i.test(f))
+    // electron-builder 的中间产物（卸载器）也是 .exe，名字同样带版本号，必须排除
+    .filter((f) => !/\.__uninstaller\./i.test(f))
     .map((f) => ({ name: f, path: join(dist, f), size: statSync(join(dist, f)).size }))
-  if (files.length === 0) return null
-  // 有多个时取最大的（主安装包）
-  return files.sort((a, b) => b.size - a.size)[0] ?? null
+  const hit = files.filter((f) => f.name.includes(version))
+  const stale = files.filter((f) => !f.name.includes(version)).map((f) => f.name)
+  return { installer: hit.sort((a, b) => b.size - a.size)[0] ?? null, stale }
 }
 
 async function main() {
@@ -153,11 +163,16 @@ async function main() {
     info('提示：安装包需要 `npm run pack:win` 生成（electron-builder --publish never）')
   }
 
-  const installer = findInstaller()
+  const { installer, stale } = findInstaller(version)
   if (!installer) {
-    fail('dist/ 里没有找到安装包（.exe / .AppImage）。请先 npm run pack:win，或用 --skip-build 并手工放入产物')
+    const seen = stale.length ? `dist/ 里只有：${stale.join('、')}` : 'dist/ 里没有任何 .exe / .AppImage'
+    fail(
+      `没找到 v${version} 的安装包 —— ${seen}。\n` +
+        '  请先 npm run pack:win。版本号不匹配的产物一律不会被发出去（防止发错包）',
+    )
   }
   info(`安装包：${installer.name}（${human(installer.size)}）`)
+  if (stale.length) info(`已忽略非 v${version} 的旧产物：${stale.join('、')}`)
 
   // 体积门禁：两条链路阈值不同，都不提供绕过开关
   const maxBytes = davMode ? DAV_MAX_BYTES : GITEE_MAX_BYTES
@@ -219,7 +234,7 @@ async function main() {
   }
 
   if (davMode && !skipAssetUpload) {
-    info(`上传安装包到坚果云 ${davDir}/${davAssetName}…（免费账户上行较慢，约 30~40 分钟）`)
+    info(`上传安装包到坚果云 ${davDir}/${davAssetName}…（2026-11 实测约 240 MB/min，本包约 30~50 秒；被限速时会明显变慢，每 30s 报一次进度）`)
     try {
       await putFile({
         baseUrl: davUrl,

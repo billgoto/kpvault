@@ -58,7 +58,7 @@ function send(
         })
       },
     )
-    // 坚果云免费账户 WebDAV 上行实测约 50 KB/s，大文件要几十分钟；
+    // 上行速率波动很大（2026-11 实测约 240 MB/min，但也被限速到几十 KB/s 过），
     // 每 30 秒报一次进度，便于区分「在传」和「卡死」。
     if (onProgress && totalBytes > 0) {
       progressTimer = setInterval(() => onProgress(sentBytes(), totalBytes), 30_000)
@@ -111,8 +111,8 @@ export async function putFile({ baseUrl, remoteDir, name, username, password, da
       'Content-Length': String(data.length),
       Overwrite: 'T',
     },
-    // 免费账户上行约 50 KB/s：110 MB 需 30~40 分钟。这是 socket 空闲超时，
-    // 传输中持续有 I/O 就不会触发；留 45 分钟余量。
+    // 这是 socket 空闲超时（不是总时长），传输中持续有 I/O 就不会触发。
+    // 留 45 分钟是为了兜住被限速到几十 KB/s 的情况，而非常规耗时（实测 109 MB 约 30~50 秒）。
     timeoutMs: 45 * 60_000,
     totalBytes: data.length,
     onProgress,
