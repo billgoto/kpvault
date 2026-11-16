@@ -453,10 +453,51 @@ button.mini {
   margin-bottom: 10px;
 }
 
+/* 搜索框与"清除"叉号的定位容器 */
+.search-wrap {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+
 .search {
   flex: 1;
+  min-width: 0;
   padding: 6px 10px;
   font-size: 13px;
+}
+
+/* 只有真的显示了叉号才给它让位（否则空输入框白白少 16px，占位文字被截断） */
+.search-wrap:has(.search-clear) .search {
+  padding-right: 26px;
+}
+
+/* 清除搜索/筛选：只在有内容时出现，所以平时不占视觉空间 */
+.search-clear {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.search-clear:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.1);
 }
 
 .side-err {
@@ -477,6 +518,38 @@ button.mini {
   display: flex;
   align-items: center;
   min-height: 22px; /* 常驻按钮高度，悬停时行高不跳动 */
+  cursor: pointer;
+  user-select: none;
+}
+
+.group h3:hover {
+  color: var(--text);
+}
+
+/* 折叠三角：用 clip-path 画，不依赖字体里的 ▸（9px 的字形在深色底上几乎看不见，
+   而且不同系统字形宽度不一样，会让分组名左右抖动）。收起朝右，展开旋转 90° 朝下 */
+.group-caret {
+  flex: none;
+  width: 6px;
+  height: 7px;
+  margin: 0 7px 0 3px;
+  background: currentColor;
+  clip-path: polygon(0 0, 100% 50%, 0 100%);
+  opacity: 0.75;
+  transition: transform 0.12s ease;
+}
+
+.group-caret.open {
+  transform: rotate(90deg);
+}
+
+/* 组内条目数：折叠后仍能看到"这组有多少条"，不至于以为空了 */
+.group-count {
+  flex: none;
+  margin: 0 8px 0 6px;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.65;
 }
 
 .item {
@@ -635,8 +708,20 @@ button.mini {
 .sidebar-tools {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 4px;
   margin-top: 8px;
+}
+
+/*
+ * 侧栏工具条：5 个小按钮要挤进 276px 的内容宽，所以：
+ *  - 清掉 .mini 自带的 margin-left（那是给行内列表用的），间距统一交给 gap；
+ *  - 字号 11px、左右 padding 7px —— 刚好一行放下，不会吊一个按钮到第二行。
+ */
+.sidebar-tools .mini {
+  margin-left: 0;
+  padding: 3px 7px;
+  font-size: 11px;
+  border-radius: 5px;
 }
 
 .hint-line {
@@ -940,6 +1025,95 @@ button.mini {
   background: var(--panel);
   border: 1px solid var(--border);
   border-radius: 8px;
+}
+
+/* ---------- CSV 导入 ---------- */
+
+/* 预览样例：四列等宽栅格，尖括号说明的文字不换行，超长用省略号 */
+.import-sample {
+  max-width: calc(var(--setting-label) + var(--setting-gap) + 420px);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.import-sample-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) minmax(0, 1.5fr) 32px;
+  gap: 10px;
+  align-items: center;
+  padding: 6px 10px;
+  font-size: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.import-sample-row:first-child {
+  border-top: 0;
+}
+
+/* 带分组列时多一列（导出→导入闭环时常见），整体收窄以免溢出 */
+.import-sample.with-group .import-sample-row {
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr) minmax(0, 1.2fr) minmax(0, 0.9fr) 32px;
+}
+
+.import-sample-row.head {
+  color: var(--muted);
+  background: var(--panel);
+}
+
+.import-sample-row > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 跳过的行 / 失败明细：与表单同宽，红字但不抢眼 */
+.import-skipped {
+  max-width: calc(var(--setting-label) + var(--setting-gap) + 420px);
+  margin: 0;
+  padding-left: 18px;
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--warn);
+}
+
+.settings-group > .import-sample {
+  margin: 0;
+}
+
+/* 「密码：有/无」用 tag 呈现，无密码时压暗，避免一排高亮色抢注意力 */
+.tag.dim {
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--border);
+}
+
+/* 单行省略（表头列表等） */
+.ellipsis {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---------- CSV 导出 ---------- */
+
+/* 明文警告：不只是一行小字，给一条可感知的底色边框，避免用户扫一眼就点了导出 */
+.export-warn {
+  max-width: 720px;
+  margin: 12px 0 0;
+  padding: 8px 12px;
+  line-height: 1.7;
+  background: rgba(240, 180, 41, 0.08);
+  border: 1px solid rgba(240, 180, 41, 0.35);
+  border-radius: 8px;
+}
+
+/* body 全局禁选了，路径这类要能复制的地方单独放开 */
+.selectable {
+  user-select: text;
+  word-break: break-all;
 }
 
 /* ---------- 同步提示条 ---------- */

@@ -54,6 +54,14 @@ export const useEntryStore = defineStore('entry', () => {
   /** 正在载入的条目路径 —— 用于在列表项上显示小转圈 */
   const loadingPath = ref('')
 
+  /**
+   * 被收起的分组（key 是分组路径，根组是 `'/'`）。
+   *
+   * 用 `Record` 而不是 `Set`：`ref(new Set())` 的 `.add/.delete` 不触发更新，
+   * 每次还得整体替换一份，反而更容易踩坑。
+   */
+  const collapsed = ref<Record<string, boolean>>({})
+
   /** 条目读取的请求序号，防止快速点击时旧结果覆盖新结果 */
   let selectToken = 0
 
@@ -88,6 +96,42 @@ export const useEntryStore = defineStore('entry', () => {
   })
 
   const groupNames = computed(() => [...new Set(normalEntries.value.map((e) => e.group).filter(Boolean))].sort())
+
+  /** 是否处于筛选状态（标题搜索或备注命中）。筛选时强制展开，否则命中被折叠起来看不见 */
+  const isFiltering = computed(() => query.value.trim() !== '' || notesHits.value !== null)
+
+  /** 当前分组是否收起了 */
+  function isCollapsed(group: string): boolean {
+    if (isFiltering.value) return false // 筛选时无视折叠状态
+    return Boolean(collapsed.value[group])
+  }
+
+  function toggleGroup(group: string): void {
+    collapsed.value = { ...collapsed.value, [group]: !collapsed.value[group] }
+  }
+
+  function expandGroup(group: string): void {
+    if (!collapsed.value[group]) return
+    collapsed.value = { ...collapsed.value, [group]: false }
+  }
+
+  /** 有没有收起来的分组（驱动「全展开 / 全收起」按钮的文案） */
+  const anyCollapsed = computed(() => groups.value.some(([g]) => Boolean(collapsed.value[g])))
+
+  function collapseAll(): void {
+    const next: Record<string, boolean> = {}
+    for (const [g] of groups.value) next[g] = true
+    collapsed.value = next
+  }
+
+  function expandAll(): void {
+    collapsed.value = {}
+  }
+
+  function toggleAllGroups(): void {
+    if (anyCollapsed.value) expandAll()
+    else collapseAll()
+  }
 
   /** 分组输入框的文案（拆成纯字符串，模板里不用为可空对象加判断） */
   const promptTitle = computed(() => prompt.value?.title ?? '')
@@ -162,6 +206,8 @@ export const useEntryStore = defineStore('entry', () => {
             return
           }
           entries.value = r.entries ?? entries.value
+          // 新建的条目落在可能收起的分组里，不收起来用户会以为"没保存成功"
+          expandGroup(form.value.group)
           resetView()
           ui.flash('已创建')
         })
@@ -339,6 +385,24 @@ export const useEntryStore = defineStore('entry', () => {
         entries.value = r.entries ?? entries.value
         prompt.value = null
 
+        if (p.mode === 'createGroup') {
+          expandGroup(p.value) // 新组默认展开，否则建完看不见（空组本来就不在列表里）
+        } else if (p.mode === 'moveEntry') {
+          expandGroup(p.value) // 移动到的目标组可能正收起着
+        } else if (p.mode === 'renameGroup') {
+          // 折叠状态是按分组名做 key 的，改名后旧 key 作废，否则新名字带着旧名字的折叠状态（或反之）
+          const next: Record<string, boolean> = {}
+          for (const [k, v] of Object.entries(collapsed.value)) {
+            if (k === p.fromGroup || k.startsWith(`${p.fromGroup ?? ''}/`)) {
+              next[k.replace(p.fromGroup ?? '', p.value)] = v
+            } else {
+              next[k] = v
+            }
+          }
+          collapsed.value = next
+          expandGroup(p.value)
+        }
+
         if (p.mode === 'renameGroup') {
           // 改名后原路径失效，按标题找回当前条目；找不到就清空右侧
           const keepTitle = detail.value?.title
@@ -407,6 +471,15 @@ export const useEntryStore = defineStore('entry', () => {
     confirmGroup,
     prompt,
     loadingPath,
+    collapsed,
+    isFiltering,
+    anyCollapsed,
+    isCollapsed,
+    toggleGroup,
+    expandGroup,
+    collapseAll,
+    expandAll,
+    toggleAllGroups,
     normalEntries,
     filtered,
     groups,

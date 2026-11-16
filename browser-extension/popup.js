@@ -28,6 +28,9 @@ let pendingEntry = null
 /** 同理：因未解锁而没存成的那份登录，解锁成功后自动保存 */
 let pendingSavePage = null
 
+/** 同理：因未解锁而没复制成的账号/密码，解锁成功后自动复制 */
+let pendingCopy = null
+
 function getConfig() {
   return chrome.storage.local.get(DEFAULTS).then((s) => ({
     port: Number(s.port) || DEFAULTS.port,
@@ -112,6 +115,13 @@ async function handleUnlock(password) {
     const data = pendingSavePage
     pendingSavePage = null
     await savePageData(data)
+    return { ok: true }
+  }
+
+  if (pendingCopy) {
+    const job = pendingCopy
+    pendingCopy = null
+    await copyField(job.e, job.field)
   }
   return { ok: true }
 }
@@ -204,7 +214,28 @@ function itemRow(e) {
   body.append(name, sub)
   body.addEventListener('click', () => void fillEntry(e))
 
-  row.append(star, body)
+  // 复制：账号不敏感直接取；密码要过确认（默认关）+ 主进程写剪贴板
+  const acts = document.createElement('div')
+  acts.className = 'acts'
+  const act = (field, label, tip) => {
+    const b = document.createElement('button')
+    b.type = 'button'
+    b.className = 'act'
+    b.textContent = label
+    b.title = tip
+    b.setAttribute('aria-label', tip)
+    b.addEventListener('click', (ev) => {
+      ev.stopPropagation()
+      void copyField(e, field, b)
+    })
+    return b
+  }
+  acts.append(
+    act('username', '账号', '复制账号'),
+    act('password', '密码', '复制密码（复制后 25 秒自动清除）'),
+  )
+
+  row.append(star, body, acts)
   return row
 }
 
@@ -361,6 +392,51 @@ async function fillEntry(e) {
   }
   await pushRecent(e.p)
   window.close()
+}
+
+/**
+ * 复制账号 / 密码。
+ *
+ * 明文**不回到这里**：桥自己写系统剪贴板、只回 `{ ok }`，所以扩展页面（以及任何
+ * 能读 popup 的 DevTools）都看不到密码；"25 秒后自动清除"也是主进程做的，
+ * 与桌面端「复制密码」完全同一套行为。
+ */
+async function copyField(e, field, btn = null) {
+  showError('')
+  const r = await rpc('copy', { path: e.p, field, url: view.url })
+
+  if (r?.ok) {
+    const label = field === 'password' ? '密码' : '账号'
+    if (btn) {
+      btn.classList.add('ok')
+      btn.textContent = '✓'
+      window.setTimeout(() => {
+        btn.classList.remove('ok')
+        btn.textContent = label
+      }, 1200)
+    }
+    setStatus(field === 'password' ? '已复制密码 · 25 秒后自动清除' : '已复制账号', 'ok')
+    await pushRecent(e.p)
+    return
+  }
+
+  if (r?.code === 'LOCKED') {
+    // 记下来，解锁后自动补上这次复制（与填充/保存同一套续做机制）
+    pendingCopy = { e, field }
+    view.locked = true
+    showUnlockView(true, {
+      hint: `解锁后自动复制${field === 'password' ? '密码' : '账号'}`,
+      allowCancel: Boolean(store.cache),
+    })
+    return
+  }
+
+  if (r?.code === 'EMPTY') {
+    showError(r.message || `这个条目没有${field === 'password' ? '密码' : '用户名'}`)
+    return
+  }
+
+  showError(r?.message || '复制失败')
 }
 
 async function toggleFav(path) {

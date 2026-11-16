@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { DAV_PROVIDERS } from '../../../shared/dav'
 import { useSessionStore } from '../stores/session'
 import { useUiStore } from '../stores/ui'
 import UnlockView from './UnlockView.vue'
@@ -44,12 +45,9 @@ const session = useSessionStore()
         如果<strong>另一台电脑</strong>已经把库同步到 WebDAV，用这里把库拉下来 ——
         不要在这台机器上新建库，否则会变成两个不同的库。
       </p>
-      <input
-        v-model="session.davRestoreUrl"
-        placeholder="https://dav.jianguoyun.com/dav（按 Tab 直接填入）"
-        spellcheck="false"
-        @keydown.tab="session.fillDefaultDavUrl"
-      />
+      <select v-model="session.davRestoreUrl" aria-label="WebDAV 服务商">
+        <option v-for="p in DAV_PROVIDERS" :key="p.url" :value="p.url">{{ p.label }}</option>
+      </select>
       <input v-model="session.davRestoreUser" placeholder="用户名（坚果云是邮箱）" autocomplete="off" />
       <input
         v-model="session.davRestorePassword"

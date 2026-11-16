@@ -13,6 +13,7 @@ function deps(): BrowserBridgeDeps {
     getIndex: () => ({ indexVersion: 'v1', vaultHash: 'h1', entries: [], groups: [] }),
     getEntries: () => [],
     revealPassword: async () => '',
+    copyText: async () => {},
     saveLogin: async () => '',
     confirm: async () => true,
     log: () => {},

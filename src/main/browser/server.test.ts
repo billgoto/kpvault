@@ -38,12 +38,16 @@ describe('hostOf / matchEntries', () => {
 })
 
 describe('generatePassword', () => {
-  it('长度正确且包含多类字符', () => {
+  it('长度正确，且只由字母数字符号组成', () => {
     const p = generatePassword(24, true)
     expect(p).toHaveLength(24)
-    expect(/[a-z]/.test(p)).toBe(true)
-    expect(/[A-Z]/.test(p)).toBe(true)
-    expect(/[0-9]/.test(p)).toBe(true)
+    expect(p).toMatch(/^[A-Za-z0-9!@#$%^&*\-_=+]+$/)
+    // 刻意不断言"一次生成里四类字符齐全"：它是**均匀抽取**，24 位里没有数字的概率约 3%，
+    // 单次断言等于给测试装了个随机炸弹（本仓库已因此偶发红过两次）。
+    // 想验证字符集真的用到了，看多次采样的覆盖面。
+    const many = Array.from({ length: 50 }, () => generatePassword(24, true)).join('')
+    expect(many).toMatch(/[0-9]/)
+    expect(many).toMatch(/[!@#$%^&*\-_=+]/)
   })
 
   it('两次生成不相同', () => {
@@ -54,6 +58,8 @@ describe('generatePassword', () => {
 describe('本地桥（鉴权与协议）', () => {
   let handle: BridgeHandle | null = null
   let lastConfirm: { kind: string; title: string } | null = null
+  /** copyText 收到的明文（断言"写进剪贴板的是什么"） */
+  let copied: string[] = []
   let unlocked = true
   let unlockCalls = 0
   let lastPassword = ''
@@ -92,6 +98,9 @@ describe('本地桥（鉴权与协议）', () => {
         }),
         getEntries: entries,
         revealPassword: async (path) => `pw-for-${path}`,
+        copyText: async (text) => {
+          copied.push(text)
+        },
         saveLogin: async (input) => `浏览器/${input.title}`,
         confirm: async (req) => {
           lastConfirm = { kind: req.kind, title: req.title }
@@ -108,6 +117,7 @@ describe('本地桥（鉴权与协议）', () => {
     await handle?.close()
     handle = null
     lastConfirm = null
+    copied = []
     unlocked = true
     unlockCalls = 0
     lastPassword = ''
@@ -194,6 +204,76 @@ describe('本地桥（鉴权与协议）', () => {
     expect(body.ok).toBe(true)
     expect(body.password).toBe('pw-for-work/github')
     expect(body.username).toBe('alice')
+  })
+
+  it('copy 密码：走确认、写剪贴板，响应里不含明文', async () => {
+    const url = await boot(true)
+    const res = await call(
+      url,
+      { type: 'copy', path: 'work/github', field: 'password', url: 'https://github.com' },
+      { origin: EXT_ORIGIN, token: TEST_TOKEN },
+    )
+    const body = (await res.json()) as { ok: boolean; field: string; password?: string }
+    expect(body.ok).toBe(true)
+    expect(body.field).toBe('password')
+    // 关键：明文只进剪贴板，不回传给扩展
+    expect(body.password).toBeUndefined()
+    expect(JSON.stringify(body)).not.toContain('pw-for')
+    expect(copied).toEqual(['pw-for-work/github'])
+    expect(lastConfirm?.kind).toBe('copy')
+  })
+
+  it('copy 密码被拒绝时一个字都不写剪贴板', async () => {
+    const url = await boot(false)
+    const res = await call(
+      url,
+      { type: 'copy', path: 'work/github', field: 'password' },
+      { origin: EXT_ORIGIN, token: TEST_TOKEN },
+    )
+    const body = (await res.json()) as { ok: boolean; code: string }
+    expect(body.ok).toBe(false)
+    expect(body.code).toBe('DENIED')
+    expect(copied).toEqual([])
+  })
+
+  it('copy 用户名不弹确认（它本来就在扩展缓存里）', async () => {
+    const url = await boot(false) // 即使确认框会拒绝
+    const res = await call(
+      url,
+      { type: 'copy', path: 'work/github', field: 'username' },
+      { origin: EXT_ORIGIN, token: TEST_TOKEN },
+    )
+    const body = (await res.json()) as { ok: boolean; field: string }
+    expect(body.ok).toBe(true)
+    expect(body.field).toBe('username')
+    expect(copied).toEqual(['alice'])
+    expect(lastConfirm).toBeNull()
+  })
+
+  it('锁定后 copy 直接拒绝（不弹确认、不写剪贴板）', async () => {
+    const url = await boot(true)
+    unlocked = false
+    const res = await call(
+      url,
+      { type: 'copy', path: 'work/github', field: 'password' },
+      { origin: EXT_ORIGIN, token: TEST_TOKEN },
+    )
+    const body = (await res.json()) as { ok: boolean; code: string }
+    expect(body.code).toBe('LOCKED')
+    expect(copied).toEqual([])
+    expect(lastConfirm).toBeNull()
+  })
+
+  it('copy 不存在的条目 → NOT_FOUND', async () => {
+    const url = await boot(true)
+    const res = await call(
+      url,
+      { type: 'copy', path: 'work/nope', field: 'username' },
+      { origin: EXT_ORIGIN, token: TEST_TOKEN },
+    )
+    const body = (await res.json()) as { ok: boolean; code: string }
+    expect(body.code).toBe('NOT_FOUND')
+    expect(copied).toEqual([])
   })
 
   it('锁定状态下 query / reveal 直接拒绝（连确认都不弹）', async () => {

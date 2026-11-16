@@ -62,11 +62,23 @@ export interface BrowserBridgeDeps {
   getEntries: () => EntrySummary[]
   /** 取密码：由调用方负责"用户确认"，这里只负责取 */
   revealPassword: (entryPath: string) => Promise<string>
+  /**
+   * 写系统剪贴板（复制账号/密码用）。
+   *
+   * **密码不经过扩展页面**：桥自己写剪贴板、只回 `{ok:true}`，明文不进 HTTP 响应。
+   * 实现方应复用主界面那套"25 秒后自动清除 + 清除前比对内容"。
+   */
+  copyText: (text: string) => Promise<void>
   /** 保存登录：由调用方负责确认 */
   saveLogin: (input: { url: string; username: string; password: string; title?: string }) => Promise<string>
   /** 请求用户确认（返回 false 表示拒绝） */
-  /** 只用于 reveal：把明文发给浏览器前必须人工确认（save 不弹，见 save 分支的说明） */
-  confirm: (req: { kind: 'reveal'; title: string; url?: string; username?: string }) => Promise<boolean>
+  /** 只用于 reveal / copy：把明文交出去之前必须人工确认（save 不弹，见 save 分支的说明） */
+  confirm: (req: {
+    kind: 'reveal' | 'copy'
+    title: string
+    url?: string
+    username?: string
+  }) => Promise<boolean>
   log?: (msg: string) => void
 }
 
@@ -87,6 +99,8 @@ interface RpcRequest {
   password?: string
   title?: string
   length?: number
+  /** copy 用：'username' | 'password' */
+  field?: string
 }
 
 function json(res: ServerResponse, status: number, body: unknown, origin?: string): void {
@@ -335,6 +349,46 @@ export async function startBridge(deps: BrowserBridgeDeps, opts: StartBridgeOpti
 
         const password = await deps.revealPassword(path)
         return { ok: true, password, username: entry.username ?? '' }
+      }
+
+      /**
+       * `copy`：把用户名或密码写进**系统剪贴板**（不返回明文）。
+       *
+       * 为什么不在扩展里 `navigator.clipboard.writeText`：
+       *   1. 明文要再走一遍 HTTP 回到浏览器页面，等于白扩一圈攻击面；
+       *   2. 扩展无法做"25 秒后自动清除"，而这是应用里复制密码的既定行为，
+       *      两处不一致比没有这个功能更容易出事故（用户以为会自动清）。
+       *
+       * 密码与 `reveal` 同一道确认门槛（`kind: 'copy'`）；用户名不算敏感，
+       * 不弹确认 —— 它本来就在扩展的缓存里躺着。
+       */
+      case 'copy': {
+        if (!deps.isUnlocked()) return { ok: false, code: 'LOCKED', message: 'KPVault 已锁定' }
+        const path = String(body.path ?? '')
+        const entry = deps.getEntries().find((e) => e.path === path)
+        if (!entry) return { ok: false, code: 'NOT_FOUND', message: '条目不存在' }
+
+        if (body.field === 'username') {
+          const username = entry.username ?? ''
+          if (!username) return { ok: false, code: 'EMPTY', message: '这个条目没有用户名' }
+          await deps.copyText(username)
+          log(`已复制用户名：${entry.title}`)
+          return { ok: true, field: 'username' }
+        }
+
+        const allowed = await deps.confirm({
+          kind: 'copy',
+          title: entry.title,
+          url: body.url,
+          username: entry.username,
+        })
+        if (!allowed) return { ok: false, code: 'DENIED', message: '用户拒绝了本次请求' }
+
+        const password = await deps.revealPassword(path)
+        if (!password) return { ok: false, code: 'EMPTY', message: '这个条目没有密码' }
+        await deps.copyText(password)
+        log(`已复制密码：${entry.title}`)
+        return { ok: true, field: 'password' }
       }
 
       /**

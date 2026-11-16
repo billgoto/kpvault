@@ -28,6 +28,14 @@ export const CH = {
   vaultMoveEntry: 'vault:moveEntry',
   vaultSearch: 'vault:search',
   vaultRenameGroup: 'vault:renameGroup',
+  /** CSV 导入：选文件并返回预览（密码留在主进程） */
+  vaultImportPick: 'vault:importPick',
+  /** CSV 导入：按已解析的内容写入（逐条 add，进度走 vault:progress） */
+  vaultImportRun: 'vault:importRun',
+  /** CSV 导出：弹保存对话框，把全库明文导出成 CSV */
+  vaultExportCsv: 'vault:exportCsv',
+  /** 在文件管理器中定位最近一次导出的文件（路径由主进程记住，不接受渲染层传路径） */
+  vaultExportOpenFolder: 'vault:openExportFolder',
 
   syncListBackups: 'sync:listBackups',
   syncBackupNow: 'sync:backupNow',

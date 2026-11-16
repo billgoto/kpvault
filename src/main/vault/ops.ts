@@ -139,13 +139,17 @@ export async function addEntry(
 
   const entryPath = entry.group ? `${entry.group}/${title}` : title
   const args = ['add', '-u', entry.username ?? '', '--url', entry.url ?? '', '--notes', entry.notes ?? '']
-  const noPassword = entry.password === ''
-  if (noPassword) args.push('--no-password')
-  else args.push('-p')
+
+  /**
+   * 空密码**不能**用 `--no-password`：实测 2.8.0 加了它之后仍然从 stdin 读一行"条目密码"，
+   * 结果把主密码那一行吃掉，真正解锁时读到 EOF → 报「输入的凭据无效」。
+   * 改成始终 `-p` 并多写一行（空密码就写空行），实测能建出 Password 为空的条目，
+   * `show -a password` 也返回空串。
+   */
+  args.push('-p')
   args.push(dbPath, entryPath)
 
-  const stdin: Buffer[] = [secret]
-  if (!noPassword) stdin.push(Buffer.from(entry.password, 'utf8'))
+  const stdin: Buffer[] = [secret, Buffer.from(entry.password, 'utf8')]
 
   const r = await runCli(cliPath, args, { stdin, timeoutMs: 30_000 })
   if (r.code !== 0) fail(r)

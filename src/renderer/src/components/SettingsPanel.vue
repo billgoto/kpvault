@@ -1,7 +1,18 @@
 <script setup lang="ts">
+import { computed } from 'vue'
+import { DAV_PROVIDERS, DEFAULT_DAV_URL } from '../../../shared/dav'
 import { useSettingsStore } from '../stores/settings'
 
 const st = useSettingsStore()
+
+/** 下拉框当前值：配置里没填就显示默认的坚果云（启用时会一并补齐配置） */
+const davUrl = computed(() => st.dav?.url || DEFAULT_DAV_URL)
+
+/** 配置里是预置之外的自定义地址时，给它单独补一个 option，否则下拉框会显示空白 */
+const customDavUrl = computed(() => {
+  const url = st.dav?.url ?? ''
+  return url && !DAV_PROVIDERS.some((p) => p.url === url) ? url : ''
+})
 </script>
 
 <template>
@@ -61,14 +72,12 @@ const st = useSettingsStore()
 
       <template v-if="st.dav?.enabled">
         <label class="setting">
-          <span>服务器地址</span>
-          <input
-            :value="st.dav?.url"
-            placeholder="https://dav.jianguoyun.com/dav（按 Tab 直接填入）"
-            spellcheck="false"
-            @keydown.tab="st.fillDavUrlDefault"
-            @change="st.onDavUrl"
-          />
+          <span>服务商</span>
+          <select :value="davUrl" @change="st.onDavUrl">
+            <option v-for="p in DAV_PROVIDERS" :key="p.url" :value="p.url">{{ p.label }}</option>
+            <!-- 配置里存着非预设地址（手工改过 config.json / 旧版本留下的）时补一项，避免下拉框显示成空 -->
+            <option v-if="customDavUrl" :value="customDavUrl">{{ customDavUrl }}</option>
+          </select>
         </label>
         <label class="setting">
           <span>用户名</span>

@@ -11,33 +11,43 @@
  */
 
 import { useBackupStore } from '../stores/backup'
+import { useExportStore } from '../stores/exporter'
+import { useImportStore } from '../stores/importer'
 import { useSettingsStore } from '../stores/settings'
 import { useSyncStore } from '../stores/sync'
 
-export type PanelId = 'settings' | 'update' | 'backup' | 'conflict'
+export type PanelId = 'settings' | 'update' | 'backup' | 'conflict' | 'import' | 'export'
 
 /** 收起全部面板（回到「账号列表」这种正常视图） */
 export function closeAllPanels(): void {
   const settings = useSettingsStore()
   const backup = useBackupStore()
   const sync = useSyncStore()
+  const importer = useImportStore()
+  const exporter = useExportStore()
 
   settings.open = false
   settings.updateOpen = false
   backup.open = false
   sync.conflictOpen = false
+  importer.open = false
+  exporter.open = false
 }
 
-/** 打开某个面板，并保证其余三个关闭 */
+/** 打开某个面板，并保证其余面板关闭 */
 export function openPanel(which: PanelId): void {
   closeAllPanels()
 
   const settings = useSettingsStore()
   const backup = useBackupStore()
   const sync = useSyncStore()
+  const importer = useImportStore()
+  const exporter = useExportStore()
 
   if (which === 'settings') void settings.openPanel()
   else if (which === 'update') settings.updateOpen = true
   else if (which === 'backup') void backup.openPanel()
+  else if (which === 'import') importer.openPanel()
+  else if (which === 'export') exporter.openPanel()
   else sync.conflictOpen = true
 }

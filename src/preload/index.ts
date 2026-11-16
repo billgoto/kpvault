@@ -2,10 +2,10 @@ import { contextBridge, ipcRenderer } from 'electron'
 import { CH } from '../shared/channels'
 import type { VaultApi } from '../shared/api'
 import type {
-  AppSettings, BackupCheckState, BackupList, BrowserBridgeState, CliStatus, MergeReport, SettingsPatch,
-  SyncState, UpdateState, CreateRequest, EntryDetail, EntryPatch, EntrySummary, GroupRequest,
-  LockedEvent, MoveRequest, NewEntry, ProgressEvent, RenameGroupRequest, SearchResult, SessionState,
-  UnlockResult, VaultTarget, WebDavPatch, WebDavSettings, WriteResult,
+  AppSettings, BackupCheckState, BackupList, BrowserBridgeState, CliStatus, CsvExportResult, CsvImportPreview,
+  CsvImportResult, MergeReport, SettingsPatch, SyncState, UpdateState, CreateRequest, EntryDetail, EntryPatch,
+  EntrySummary, GroupRequest, LockedEvent, MoveRequest, NewEntry, ProgressEvent, RenameGroupRequest, SearchResult,
+  SessionState, UnlockResult, VaultTarget, WebDavPatch, WebDavSettings, WriteResult,
 } from '../shared/types'
 
 /**
@@ -59,6 +59,11 @@ const api: VaultApi = {
     moveEntry: (req: MoveRequest): Promise<WriteResult> => call(CH.vaultMoveEntry, req),
     search: (term: string): Promise<SearchResult> => call(CH.vaultSearch, term),
     renameGroup: (req: RenameGroupRequest): Promise<WriteResult> => call(CH.vaultRenameGroup, req),
+    importCsvPick: (): Promise<{ ok: boolean; canceled?: boolean; preview?: CsvImportPreview; code?: string; message?: string }> =>
+      call(CH.vaultImportPick),
+    importCsvRun: (targetGroup: string): Promise<CsvImportResult> => call(CH.vaultImportRun, targetGroup),
+    exportCsv: (): Promise<CsvExportResult> => call(CH.vaultExportCsv),
+    openExportFolder: (): Promise<{ ok: boolean }> => call(CH.vaultExportOpenFolder),
     onEntries: (cb: (entries: EntrySummary[]) => void): (() => void) => {
       const handler = (_ev: unknown, payload: EntrySummary[]): void => cb(payload)
       ipcRenderer.on(CH.pushEntries, handler)

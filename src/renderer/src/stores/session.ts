@@ -88,15 +88,11 @@ export const useSessionStore = defineStore('session', () => {
 
   // ---- 新设备：从 WebDAV 恢复主库（v1.38）----
   const davRestoreOpen = ref(false)
-  const davRestoreUrl = ref('')
+  /** 地址是下拉框，只有坚果云一个预设，所以直接给默认值，用户不用选 */
+  const davRestoreUrl = ref(DEFAULT_DAV_URL)
   const davRestoreUser = ref('')
   const davRestorePassword = ref('')
   const davRestoreError = ref('')
-
-  /** 地址框里按 Tab：空着就直接填坚果云，省得手打（焦点照常往后走） */
-  function fillDefaultDavUrl(): void {
-    if (!davRestoreUrl.value.trim()) davRestoreUrl.value = DEFAULT_DAV_URL
-  }
 
   /**
    * 把远端主库拉到固定位置，然后交给首屏的解锁段。
@@ -270,7 +266,6 @@ export const useSessionStore = defineStore('session', () => {
     davRestorePassword,
     davRestoreError,
     restoreFromWebdav,
-    fillDefaultDavUrl,
     pickCliDirectory,
     pickCliExe,
     openDownload,

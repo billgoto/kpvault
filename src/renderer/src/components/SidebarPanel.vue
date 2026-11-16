@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { openPanel } from '../composables/panels'
 import { useEntryStore } from '../stores/entry'
 import { useUiStore } from '../stores/ui'
 
@@ -18,13 +19,26 @@ const promptValue = computed<string>({
 <template>
   <aside class="sidebar">
     <div class="sidebar-head">
-      <!-- id 供 Ctrl+F 定位（全局快捷键里用 getElementById 取） -->
-      <input
-        id="search-input"
-        v-model="entry.query"
-        class="search"
-        placeholder="搜索标题 / 用户名 / URL / 分组（Ctrl+F）"
-      />
+      <!-- 搜索框自带清除叉号（有筛选项才出现），不再单占一个「清除筛选」按钮 -->
+      <div class="search-wrap">
+        <!-- id 供 Ctrl+F 定位（全局快捷键里用 getElementById 取） -->
+        <input
+          id="search-input"
+          v-model="entry.query"
+          class="search"
+          placeholder="搜索标题 / 用户名 / URL / 分组"
+          title="Ctrl+F 聚焦搜索；匹配标题、用户名、URL 与分组名"
+        />
+        <button
+          v-if="entry.query || entry.notesHits"
+          class="search-clear"
+          title="清除搜索与筛选（Esc）"
+          aria-label="清除筛选"
+          @click="entry.clearSearch"
+        >
+          ×
+        </button>
+      </div>
       <button class="primary" :disabled="ui.busy" @click="entry.startNew">新建</button>
     </div>
 
@@ -34,7 +48,21 @@ const promptValue = computed<string>({
         搜备注
       </button>
       <button class="mini ghost" :disabled="ui.busy" @click="entry.openCreateGroup()">新建分组</button>
-      <button v-if="entry.query || entry.notesHits" class="mini ghost" @click="entry.clearSearch">清除筛选</button>
+      <button class="mini ghost" :disabled="ui.busy" title="从 CSV 批量导入账号" @click="openPanel('import')">
+        导入
+      </button>
+      <button class="mini ghost" :disabled="ui.busy" title="导出为明文 CSV（含分组列）" @click="openPanel('export')">
+        导出
+      </button>
+      <button
+        v-if="entry.groups.length >= 3"
+        class="mini ghost"
+        :disabled="ui.busy"
+        :title="entry.anyCollapsed ? '展开全部已收起的分组' : '收起全部分组'"
+        @click="entry.toggleAllGroups"
+      >
+        {{ entry.anyCollapsed ? '全展开' : '全收起' }}
+      </button>
     </div>
 
     <p v-if="entry.notesHits" class="hint-line">
@@ -61,9 +89,12 @@ const promptValue = computed<string>({
     </p>
 
     <div v-for="[group, items] in entry.groups" :key="group" class="group">
-      <h3>
+      <!-- 整行可点：收起/展开。操作按钮在 .group-ops 里 @click.stop，不会误触折叠 -->
+      <h3 :title="entry.isCollapsed(group) ? '展开分组' : '收起分组'" @click="entry.toggleGroup(group)">
+        <span class="group-caret" :class="{ open: !entry.isCollapsed(group) }" aria-hidden="true" />
         <span class="group-name">{{ group === '/' ? '（根组）' : group }}</span>
-        <span class="group-ops">
+        <span class="group-count">{{ items.length }}</span>
+        <span class="group-ops" @click.stop>
           <button
             class="mini ghost"
             title="在此分组下新建子组"
@@ -98,16 +129,18 @@ const promptValue = computed<string>({
         </div>
       </div>
 
-      <button
-        v-for="item in items"
-        :key="item.path"
-        class="item"
-        :class="{ active: entry.selected?.path === item.path, loading: entry.loadingPath === item.path }"
-        @click="entry.selectEntry(item)"
-      >
-        <span class="title">{{ item.title }}</span>
-        <span class="muted">{{ item.username }}</span>
-      </button>
+      <template v-if="!entry.isCollapsed(group)">
+        <button
+          v-for="item in items"
+          :key="item.path"
+          class="item"
+          :class="{ active: entry.selected?.path === item.path, loading: entry.loadingPath === item.path }"
+          @click="entry.selectEntry(item)"
+        >
+          <span class="title">{{ item.title }}</span>
+          <span class="muted">{{ item.username }}</span>
+        </button>
+      </template>
     </div>
 
   </aside>

@@ -63,6 +63,24 @@ function columnIndex(header: string[], name: string, fallback: number): number {
 }
 
 /**
+ * 从一组「带本地化根组名的完整分组路径」里推断根组名：取所有首段的**众数**。
+ *
+ * 不能只看第一行：若首条恰好在根组，它的 Group 列就是「密码」本身（不含 "/"），
+ * 用 `firstGroup.includes('/')` 判定会得到空 rootName，
+ * 结果是整库路径都不剥离前缀（根组条目 group 变成「密码」）——已由测试暴露。
+ *
+ * v1.46 起导出 CSV 也要剥同一个前缀，所以抽出来共用，避免两处各猜一套。
+ */
+export function inferRootGroupName(groups: string[]): string {
+  const segCount = new Map<string, number>()
+  for (const g of groups) {
+    const seg = g.split('/')[0]
+    if (seg) segCount.set(seg, (segCount.get(seg) ?? 0) + 1)
+  }
+  return [...segCount.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? ''
+}
+
+/**
  * 把 `export -f csv` 的输出解析成索引。抽成纯函数是为了能脱离真实 CLI 单测，
  * 也为了让"哪些列被读、哪些列被刻意忽略"集中在一处。
  *
@@ -86,17 +104,7 @@ export function parseExportCsv(stdout: string): IndexResult {
 
   const rows = lines.slice(1).map(parseCsvLine)
 
-  // 根组名取"所有行首段里出现次数最多的那个"。
-  // 不能只看第一行：若首条恰好在根组，它的 Group 列就是「密码」本身（不含 "/"），
-  // 用 `firstGroup.includes('/')` 判定会得到空 rootName，
-  // 结果是整库路径都不剥离前缀（根组条目 group 变成「密码」）——已由测试暴露。
-  const segCount = new Map<string, number>()
-  for (const cells of rows) {
-    const g = cells[iGroup] ?? ''
-    const seg = g.split('/')[0]
-    if (seg) segCount.set(seg, (segCount.get(seg) ?? 0) + 1)
-  }
-  const rootName = [...segCount.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? ''
+  const rootName = inferRootGroupName(rows.map((cells) => cells[iGroup] ?? ''))
 
   const rel = (group: string): string => {
     if (!group) return ''

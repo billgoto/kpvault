@@ -1,11 +1,12 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, safeStorage, shell, type WebContents } from 'electron'
-import { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
-import { dirname, extname, join } from 'node:path'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { basename, dirname, extname, join } from 'node:path'
 import { CH } from '../../shared/channels'
 import type {
-  AppSettings, BrowserBridgeState, CliStatus, CreateRequest, EntrySummary, GroupRequest, MoveRequest,
-  NewEntry, EntryPatch, MergeReport, ProgressEvent, RenameGroupRequest, SearchResult, SessionState,
-  SettingsPatch, SyncState, UnlockResult, UpdateState, VaultTarget, WebDavPatch, WebDavSettings,
+  AppSettings, BrowserBridgeState, CliStatus, CsvExportResult, CsvImportPreview, CsvImportResult, CreateRequest,
+  EntrySummary, GroupRequest, MoveRequest, NewEntry, EntryPatch, MergeReport, ProgressEvent, RenameGroupRequest,
+  SearchResult, SessionState, SettingsPatch, SyncState, UnlockResult, UpdateState, VaultTarget, WebDavPatch,
+  WebDavSettings,
 } from '../../shared/types'
 import type { ConfigStore } from '../config/store'
 import { fixedVaultPath as resolveFixedVaultPath, resolveVaultSource, vaultKeepDir } from '../config/paths'
@@ -14,9 +15,13 @@ import { detectCli, findCliInDir, probeCli } from '../cli/locator'
 import { buildIndex, checkKdf, VaultError, type IndexResult } from '../vault'
 import { createDatabase } from '../vault/create'
 import {
-  addEntry, createGroup, editEntry, moveEntry, readPassword, removeEntry, removeGroup, renameGroup,
-  searchEntries, showEntry,
+  addEntry, createGroup, editEntry, moveEntry, normalizeGroup, readPassword, removeEntry, removeGroup,
+  renameGroup, searchEntries, showEntry,
 } from '../vault/ops'
+import {
+  buildPreview, decodeCsvBuffer, importRecords, MAX_IMPORT_BYTES, parseImportCsv, type CsvRecord,
+} from '../vault/import'
+import { exportVaultCsv } from '../vault/export'
 import {
   BACKUP_ID_RE, backupBeforeMerge, backupBeforeWrite, backupNow, checkOneBackup, fingerprint,
   listBackups, readCheckState, restoreFromBackup,
@@ -707,6 +712,204 @@ export function registerIpc(ctx: IpcContext): void {
     return r
   })
 
+  // ---------- CSV 导入 ----------
+
+  /**
+   * 已解析、待导入的记录。
+   *
+   * **只存在主进程内存里**：里面是明文密码，绝不能过 IPC 交给渲染进程
+   * （那边有 DevTools、有 Pinia 的响应式快照，泄露面太大）。
+   * 用完、锁定、重新选文件都立刻置空，不留副本。
+   */
+  let pendingImport: { fileName: string; records: CsvRecord[] } | null = null
+
+  ipcMain.handle(
+    CH.vaultImportPick,
+    async (): Promise<{ ok: boolean; canceled?: boolean; preview?: CsvImportPreview; code?: string; message?: string }> => {
+      const win = parentWindow()
+      const opts: Electron.OpenDialogOptions = {
+        title: '选择要导入的 CSV 文件',
+        properties: ['openFile'],
+        filters: [
+          { name: 'CSV / 文本', extensions: ['csv', 'tsv', 'txt'] },
+          { name: '全部文件', extensions: ['*'] },
+        ],
+      }
+      const picked = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+      if (picked.canceled || picked.filePaths.length === 0) return { ok: false, canceled: true }
+
+      const file = picked.filePaths[0]
+      const fileName = basename(file)
+      try {
+        const buf = readFileSync(file)
+        if (buf.length > MAX_IMPORT_BYTES) {
+          return {
+            ok: false,
+            code: 'INVALID_ARGUMENT',
+            message: `文件过大（${Math.round(buf.length / 1048576)} MB），上限 20 MB，请拆分后再导入`,
+          }
+        }
+
+        const parsed = parseImportCsv(decodeCsvBuffer(buf))
+        if (parsed.records.length === 0) {
+          const firstSkip = parsed.skipped[0]
+          return {
+            ok: false,
+            code: 'INVALID_ARGUMENT',
+            message: firstSkip
+              ? `没有可导入的记录（第 ${firstSkip.line} 行：${firstSkip.reason}）`
+              : '没有可导入的记录。确认第一行是字段名（需要 name/标题 列），后面每行一条账号',
+          }
+        }
+
+        pendingImport = { fileName, records: parsed.records }
+        // 日志只记条数，绝不记内容（里面有密码）
+        console.log('[import] 已解析 %s：%d 条可导入，%d 行被跳过', fileName, parsed.records.length, parsed.skipped.length)
+        return { ok: true, preview: buildPreview(fileName, parsed) }
+      } catch (err) {
+        return {
+          ok: false,
+          code: 'INVALID_ARGUMENT',
+          message: err instanceof Error ? err.message : '读取 CSV 失败',
+        }
+      }
+    },
+  )
+
+  ipcMain.handle(CH.vaultImportRun, async (_e, targetGroup: string): Promise<CsvImportResult> => {
+    const cli = ctx.getCli()
+    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: ERROR_MESSAGE.CLI_NOT_FOUND }
+    const dbPath = ctx.config.get().vaultPath
+    if (!dbPath) return { ok: false, code: 'VAULT_NOT_FOUND', message: ERROR_MESSAGE.VAULT_NOT_FOUND }
+
+    const stash = pendingImport
+    if (!stash || stash.records.length === 0) {
+      return { ok: false, code: 'INVALID_ARGUMENT', message: '还没有选中文件，请先选择 CSV 文件' }
+    }
+
+    let group = ''
+    try {
+      group = normalizeGroup(String(targetGroup ?? ''))
+    } catch (err) {
+      return { ok: false, code: 'INVALID_ARGUMENT', message: err instanceof Error ? err.message : '目标分组不合法' }
+    }
+
+    // 逐条 add 每条都是一次解密，条目多时会很慢 → 把进度推给界面（遮罩里显示 x/N）
+    const push = (done: number, total: number, current: string): void => {
+      // 顺手续期：几百条要跑几分钟，若不 touch，空闲锁会在导入中途触发 lock()，
+      // 把会话密钥 Buffer 就地零化 —— 剩下的行全部报「凭据无效」，而前面已写入的回不去
+      ctx.session.touch()
+      const payload: ProgressEvent = { label: '正在导入（逐条写入，每条约 1 秒）', done, total, current }
+      safeSend(CH.pushProgress, payload)
+    }
+
+    const existingPaths = new Set(ctx.getEntries().map((e) => e.path))
+    let outcome: Awaited<ReturnType<typeof importRecords>> | undefined
+
+    // 整批走一次 runWrite：写前备份只需一份（逐条 runWrite 会把 20 份轮转迅速冲掉），
+    // 索引也只在最后重建一次
+    const r = await withSecret((secret) =>
+      runWrite(secret, async () => {
+        outcome = await importRecords(cli.path!, dbPath, secret, stash.records, {
+          group,
+          knownGroups: knownGroups(),
+          existingPaths,
+          onProgress: push,
+        })
+      }),
+    )
+    if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
+
+    // 无论成败都清掉明文：失败时让用户重新选文件，比让密码无限期停在内存里好
+    pendingImport = null
+
+    if (!r.ok) return { ok: false, code: r.code, message: r.message }
+
+    console.log(
+      '[import] %s → 目标组「%s」：成功 %d，失败 %d，重名改名 %d',
+      stash.fileName,
+      group || '（根组）',
+      outcome?.imported ?? 0,
+      outcome?.failed ?? 0,
+      outcome?.renamed ?? 0,
+    )
+
+    return {
+      ok: true,
+      imported: outcome?.imported ?? 0,
+      failed: outcome?.failed ?? 0,
+      renamed: outcome?.renamed ?? 0,
+      errors: outcome?.errors ?? [],
+      entries: r.entries,
+    }
+  })
+
+  // ---------- CSV 导出 ----------
+
+  /**
+   * 最近一次导出的文件路径。**由主进程记住，不接受渲染层回传**：
+   * 让渲染层传路径给 `shell.showItemInFolder` 等于开放"任意路径交给系统外壳"的能力，
+   * 没有任何必要（我们自己刚写完那个文件，最清楚它在哪）。
+   */
+  let lastExportPath = ''
+
+  ipcMain.handle(CH.vaultExportCsv, async (): Promise<CsvExportResult> => {
+    const cli = ctx.getCli()
+    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: ERROR_MESSAGE.CLI_NOT_FOUND }
+    const dbPath = ctx.config.get().vaultPath
+    if (!dbPath) return { ok: false, code: 'VAULT_NOT_FOUND', message: ERROR_MESSAGE.VAULT_NOT_FOUND }
+
+    const d = new Date()
+    const p = (n: number): string => String(n).padStart(2, '0')
+    const stamp = `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}`
+    const defaultPath = join(app.getPath('documents'), `kpvault-export-${stamp}.csv`)
+
+    const win = parentWindow()
+    const opts: Electron.SaveDialogOptions = {
+      title: '导出 CSV（明文）',
+      defaultPath,
+      filters: [{ name: 'CSV 文件', extensions: ['csv'] }],
+    }
+    const picked = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts)
+    if (picked.canceled || !picked.filePath) return { ok: false, canceled: true }
+
+    // 用户可能把后缀删了；补上，否则下次导入的文件选择框里看不到它
+    const target = /\.csv$/i.test(picked.filePath) ? picked.filePath : `${picked.filePath}.csv`
+
+    try {
+      const data = await withSecret((secret) => exportVaultCsv(cli.path!, dbPath, secret))
+      if (isLocked(data)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
+
+      // 空库不落盘：写个只有表头的文件，用户下次导入会得到"没有可导入的记录"，更迷惑
+      if (data.count === 0) {
+        return { ok: false, code: 'INVALID_ARGUMENT', message: '库里没有可导出的条目（回收站里的不算）' }
+      }
+
+      // BOM：Excel 打开中文才不乱码（导入侧 decodeCsvBuffer 会跳掉 BOM，往返无副作用）
+      const text = `\uFEFF${data.csv}`
+      writeFileSync(target, text, 'utf8')
+      lastExportPath = target
+
+      console.log('[export] 已导出 %d 条（跳过回收站 %d 条）→ %s', data.count, data.skippedRecycle, target)
+      return {
+        ok: true,
+        path: target,
+        count: data.count,
+        bytes: Buffer.byteLength(text, 'utf8'),
+        skippedRecycle: data.skippedRecycle,
+      }
+    } catch (err) {
+      const code = err instanceof VaultError ? err.code : 'UNKNOWN_CLI_ERROR'
+      return { ok: false, code, message: err instanceof Error ? err.message : '导出失败' }
+    }
+  })
+
+  ipcMain.handle(CH.vaultExportOpenFolder, async (): Promise<{ ok: boolean }> => {
+    if (!lastExportPath || !existsSync(lastExportPath)) return { ok: false }
+    shell.showItemInFolder(lastExportPath)
+    return { ok: true }
+  })
+
   // ---------- 通用 ----------
 
   ipcMain.handle(CH.appCopyText, async (_e, text: string) => {
@@ -1094,7 +1297,7 @@ export function registerIpc(ctx: IpcContext): void {
 
   /** 必须由用户在主应用里点一下（原生对话框，置顶且不会被浏览器抢焦点） */
   const confirmForBrowser = async (req: {
-    kind: 'reveal' | 'save'
+    kind: 'reveal' | 'save' | 'copy'
     title: string
     url?: string
     username?: string
@@ -1104,7 +1307,7 @@ export function registerIpc(ctx: IpcContext): void {
     // 现在令牌成了唯一门槛。想恢复人工确认就把设置里的开关勾上。
     if (!ctx.config.get().browser.confirmReveal) {
       // 日志只记站点与条目名，绝不记密码（§4.8 安全约束）
-      console.log('[browser] reveal 直接放行：%s → %s', hostOf(req.url ?? ''), req.title)
+      console.log('[browser] %s 直接放行：%s → %s', req.kind, hostOf(req.url ?? ''), req.title)
       return true
     }
 
@@ -1116,12 +1319,18 @@ export function registerIpc(ctx: IpcContext): void {
       defaultId: 1,
       cancelId: 1,
       noLink: true,
-      title: '浏览器填充请求',
-      message: req.kind === 'reveal' ? '允许把密码发送到浏览器？' : '允许保存这个登录信息？',
+      title: req.kind === 'copy' ? '复制密码请求' : '浏览器填充请求',
+      message:
+        req.kind === 'reveal'
+          ? '允许把密码发送到浏览器？'
+          : req.kind === 'copy'
+            ? '允许把密码复制到剪贴板？'
+            : '允许保存这个登录信息？',
       detail:
         (req.kind === 'reveal' ? '站点：' : '将保存为新条目。\n\n站点：') +
         `${req.url ?? '—'}\n用户名：${req.username ?? '—'}` +
-        (req.kind === 'reveal' ? `\n条目：${req.title}` : ''),
+        (req.kind === 'reveal' || req.kind === 'copy' ? `\n条目：${req.title}` : '') +
+        (req.kind === 'copy' ? `\n\n复制后 ${CLIPBOARD_TTL / 1000} 秒自动从剪贴板清除。` : ''),
     }
     const r = win ? await dialog.showMessageBox(win, opts) : await dialog.showMessageBox(opts)
     return r.response === 0
@@ -1156,6 +1365,8 @@ export function registerIpc(ctx: IpcContext): void {
           getIndex: buildIndexPayload,
           getEntries: () => ctx.getEntries(),
           revealPassword: revealForBrowser,
+          // 复制账号/密码：由主进程写剪贴板（25 秒自动清除），明文不回传给扩展
+          copyText: (text: string) => copyWithAutoClear(text),
           saveLogin: saveForBrowser,
           confirm: confirmForBrowser,
         },
@@ -1587,6 +1798,8 @@ export function registerIpc(ctx: IpcContext): void {
   // 锁定时：清空索引 + 通知渲染进程清空内存视图（§3.2 / D5）
   ctx.session.onLock((reason: LockReason) => {
     ctx.setEntries([])
+    // 未完成的导入里是明文密码，锁屏时必须一起清掉
+    pendingImport = null
     safeSend(CH.pushLocked, { reason })
   })
 }

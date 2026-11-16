@@ -48,7 +48,8 @@ button:disabled {
   cursor: not-allowed;
 }
 
-input {
+input,
+select {
   font: inherit;
   color: inherit;
   background: #0e1015;
@@ -58,7 +59,18 @@ input {
   width: 100%;
 }
 
-input:focus {
+input:focus,
+select:focus {
   outline: none;
   border-color: var(--accent);
+}
+
+/*
+ * 下拉框：Chromium 默认会把 select 画成系统浅灰控件（与深色输入框并排时非常刺眼），
+ * 显式给背景色后又必须自己留出原生箭头的空间，否则文字会压到箭头上。
+ * :root 上的 color-scheme: dark 会让箭头按深色主题绘制，无需自绘。
+ */
+select {
+  padding-right: 8px;
+  cursor: pointer;
 }

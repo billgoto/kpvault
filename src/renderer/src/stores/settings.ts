@@ -36,6 +36,9 @@ export const useSettingsStore = defineStore('settings', () => {
     try {
       const r = await window.api.vault.webdavState()
       dav.value = r.state
+      // 老配置可能"已启用但地址为空"（旧版允许不填地址就勾启用）。现在地址是下拉框，
+      // 界面会显示坚果云 —— 把配置补齐，免得显示值与实际值不一致、点测试连接却报没地址。
+      if (r.state.enabled && !r.state.url) void patchDav({ url: DEFAULT_DAV_URL })
     } catch {
       /* 状态读不到不影响其它设置 */
     }
@@ -79,22 +82,21 @@ export const useSettingsStore = defineStore('settings', () => {
   }
 
   function onDavEnabled(e: Event): void {
-    void patchDav({ enabled: (e.target as HTMLInputElement).checked })
+    const enabled = (e.target as HTMLInputElement).checked
+    // 下拉框只提供预设，启用时把地址一并补上 —— 否则会出现"界面显示坚果云、配置里 url 是空"
+    const patch: WebDavPatch = { enabled }
+    if (enabled && !dav.value?.url) patch.url = DEFAULT_DAV_URL
+    void patchDav(patch)
   }
 
   function onDavAutoUpload(e: Event): void {
     void patchDav({ autoUpload: (e.target as HTMLInputElement).checked })
   }
 
-  /** 地址框按 Tab：空着就填坚果云（不阻止默认，焦点照常往后走） */
-  function fillDavUrlDefault(): void {
-    if (!dav.value?.url) void patchDav({ url: DEFAULT_DAV_URL })
-  }
-
+  /** 服务商下拉框：值就是写进配置的地址 */
   function onDavUrl(e: Event): void {
-    const value = (e.target as HTMLInputElement).value.trim()
-    // Tab 刚填完地址就失焦时，change 可能还带着旧的空值 —— 别把刚填的清掉
-    if (!value && dav.value?.url) return
+    const value = (e.target as HTMLSelectElement).value.trim()
+    if (!value) return
     void patchDav({ url: value })
   }
 
@@ -274,7 +276,6 @@ export const useSettingsStore = defineStore('settings', () => {
     syncDav,
     onDavEnabled,
     onDavAutoUpload,
-    fillDavUrlDefault,
     onDavUrl,
     onDavUser,
     onDavDir,

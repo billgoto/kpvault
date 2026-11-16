@@ -1,8 +1,9 @@
 import type {
-  AppSettings, BackupCheckState, BackupList, BrowserBridgeState, CliStatus, MergeReport, SettingsPatch,
-  SyncState, UpdateState, CreateRequest, EntryDetail, EntryPatch, EntrySummary, GroupRequest,
-  LockedEvent, MoveRequest, NewEntry, ProgressEvent, RemoteSyncResult, RenameGroupRequest, SearchResult,
-  SessionState, UnlockResult, VaultTarget, WebDavPatch, WebDavSettings, WriteResult,
+  AppSettings, BackupCheckState, BackupList, BrowserBridgeState, CliStatus, CsvExportResult, CsvImportPreview,
+  CsvImportResult, MergeReport, SettingsPatch, SyncState, UpdateState, CreateRequest, EntryDetail, EntryPatch,
+  EntrySummary, GroupRequest, LockedEvent, MoveRequest, NewEntry, ProgressEvent, RemoteSyncResult,
+  RenameGroupRequest, SearchResult, SessionState, UnlockResult, VaultTarget, WebDavPatch, WebDavSettings,
+  WriteResult,
 } from './types'
 
 /**
@@ -122,6 +123,21 @@ export interface VaultApi {
     search(term: string): Promise<SearchResult>
     /** 重命名分组：内部逐条 mv，条目多时较慢，期间会推送 vault:progress */
     renameGroup(req: RenameGroupRequest): Promise<WriteResult>
+    /**
+     * CSV 导入第一步：弹文件选择框并解析。
+     * 返回的预览**不含密码**（密码只在主进程内存里），用户确认后再调 `importCsvRun`。
+     * 用户取消时返回 `canceled:true`，调用方不应报错。
+     */
+    importCsvPick(): Promise<{ ok: boolean; canceled?: boolean; preview?: CsvImportPreview; code?: string; message?: string }>
+    /** CSV 导入第二步：把已解析的内容逐条写入 `targetGroup`（空串 = 根组）；进度走 onProgress */
+    importCsvRun(targetGroup: string): Promise<CsvImportResult>
+    /**
+     * 导出 CSV（**明文**，含分组列）。主进程弹保存对话框 → 一次 `export -f csv` → 重排表头后落盘。
+     * 取消返回 `canceled:true`。
+     */
+    exportCsv(): Promise<CsvExportResult>
+    /** 在文件管理器中定位最近一次导出的文件 */
+    openExportFolder(): Promise<{ ok: boolean }>
     /** 订阅长任务进度；返回取消订阅函数 */
     onProgress(cb: (e: ProgressEvent) => void): () => void
     /** 订阅"索引已变"（浏览器保存、托盘操作等本窗口之外的写入） */

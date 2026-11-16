@@ -2,12 +2,16 @@
 import BackupPanel from '../components/BackupPanel.vue'
 import ConflictPanel from '../components/ConflictPanel.vue'
 import EntryDetail from '../components/EntryDetail.vue'
+import ExportPanel from '../components/ExportPanel.vue'
+import ImportPanel from '../components/ImportPanel.vue'
 import SettingsPanel from '../components/SettingsPanel.vue'
 import SidebarPanel from '../components/SidebarPanel.vue'
 import SyncBar from '../components/SyncBar.vue'
 import UpdatePanel from '../components/UpdatePanel.vue'
 import { closeAllPanels, openPanel } from '../composables/panels'
 import { useBackupStore } from '../stores/backup'
+import { useExportStore } from '../stores/exporter'
+import { useImportStore } from '../stores/importer'
 import { useSessionStore } from '../stores/session'
 import { useSettingsStore } from '../stores/settings'
 import { useSyncStore } from '../stores/sync'
@@ -19,6 +23,8 @@ const session = useSessionStore()
 const sync = useSyncStore()
 const settings = useSettingsStore()
 const backup = useBackupStore()
+const importer = useImportStore()
+const exporter = useExportStore()
 
 /**
  * 面板是"临时的整页视图"，侧栏才是主视图。用户一点侧栏（选条目、切分组、搜索、新建）
@@ -46,11 +52,13 @@ function onWorkspaceClick(e: MouseEvent): void {
         <span>{{ ui.currentLabel }}</span>
       </div>
 
-      <!-- 四个面板互斥，都覆盖在内容区之上 -->
+      <!-- 六个面板互斥，都覆盖在内容区之上 -->
       <SettingsPanel v-if="settings.open" />
       <UpdatePanel v-if="settings.updateOpen" />
       <ConflictPanel v-if="sync.conflictOpen" />
       <BackupPanel v-if="backup.open" />
+      <ImportPanel v-if="importer.open" />
+      <ExportPanel v-if="exporter.open" />
 
       <div v-if="session.backupAlarm" class="alarm">
         <span>

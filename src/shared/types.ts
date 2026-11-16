@@ -291,6 +291,64 @@ export interface SearchResult {
   message?: string
 }
 
+/** CSV 导入：预览里的样例行（**绝不含密码**，只说有没有） */
+export interface CsvImportRowSample {
+  title: string
+  username: string
+  url: string
+  hasPassword: boolean
+  /** 文件里带的分组（没有 group 列时为 undefined） */
+  group?: string
+}
+
+/**
+ * CSV 导入预览。
+ * 密码全程留在主进程，**不进这个结构** —— 渲染层只负责确认"要导入哪些"。
+ */
+export interface CsvImportPreview {
+  fileName: string
+  /** 可导入的条数 */
+  total: number
+  /** 其中有密码的条数 */
+  withPassword: number
+  /** 识别到的表头（原样） */
+  columns: string[]
+  sample: CsvImportRowSample[]
+  /** 被跳过的行（行号 + 原因），最多 20 条 */
+  skipped: Array<{ line: number; reason: string }>
+  /** 文件里是否有分组列：有则按文件里的层级写入（目标分组作为前缀） */
+  hasGroupColumn: boolean
+}
+
+/** CSV 导入结果 */
+export interface CsvImportResult {
+  ok: boolean
+  imported?: number
+  failed?: number
+  /** 因重名自动加后缀的条数 */
+  renamed?: number
+  /** 失败明细，最多 20 条 */
+  errors?: Array<{ title: string; message: string }>
+  /** 写入成功后的最新索引 */
+  entries?: EntrySummary[]
+  code?: string
+  message?: string
+}
+
+/** CSV 导出结果（导出的是**明文**，路径要原样回显，让用户确认落到哪） */
+export interface CsvExportResult {
+  ok: boolean
+  /** 用户在保存对话框里取消：不是失败 */
+  canceled?: boolean
+  path?: string
+  count?: number
+  bytes?: number
+  /** 被剔除的回收站条目数（有值就在界面上说明一句） */
+  skippedRecycle?: number
+  code?: string
+  message?: string
+}
+
 /** 主进程 → 渲染进程的推送 */
 export interface LockedEvent {
   reason: 'manual' | 'idle' | 'suspend' | 'lock-screen' | 'time-jump'
