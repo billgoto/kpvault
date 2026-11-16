@@ -108,8 +108,107 @@
     return usernameSet.has(el) || hasUsernameAutocomplete(el)
   }
 
+  /**
+   * 右键菜单要填的那个框。
+   *
+   * `OnClickData` 里没有元素引用也没有坐标，只能靠焦点推断：右键 editable 元素时 Chrome
+   * 一般会把焦点给它，所以先看 `document.activeElement`（可能落在 shadow DOM 深处，逐层往下钻），
+   * 再退到"最近一次聚焦过的可编辑元素"。
+   *
+   * **不再兜底到"页面第一个密码框"**：用户的预期是"填到我右键的那个框"，
+   * 找不到目标就明确提示，别猜一个框填进去。
+   */
+  let lastEditable = null
+
+  const NON_TEXT_INPUT = /^(hidden|checkbox|radio|submit|button|reset|file|image|range|color|date|time|month|week|datetime-local)$/
+
+  /**
+   * "这个框现在能填吗"。刻意不用 `visible()`：它靠 `offsetParent !== null` 判断，
+   * 而 `position: fixed` 的输入框 offsetParent 就是 null，会被误判成"不可见"——
+   * 右键目标恰恰可能是浮层里的输入框。这里用"有没有布局盒子"来判断。
+   */
+  function usableTarget(el) {
+    if (!el || !el.isConnected || el.disabled || el.readOnly) return false
+    const r = el.getBoundingClientRect()
+    return r.width > 0 || r.height > 0
+  }
+
+  function isEditableEl(el) {
+    if (!el || el.nodeType !== 1) return false
+    const tag = el.tagName
+    if (tag === 'TEXTAREA') return true
+    if (tag === 'INPUT') return !NON_TEXT_INPUT.test(String(el.type || 'text').toLowerCase())
+    return el.isContentEditable === true
+  }
+
+  /** activeElement 可能被 shadow DOM 包着，逐层往里钻到底 */
+  function deepActiveElement() {
+    let el = document.activeElement
+    let guard = 0
+    while (el && el.shadowRoot && el.shadowRoot.activeElement && guard < 10) {
+      el = el.shadowRoot.activeElement
+      guard += 1
+    }
+    return el
+  }
+
+  function editableTarget() {
+    const ae = deepActiveElement()
+    if (isEditableEl(ae) && usableTarget(ae)) return ae
+    if (lastEditable && lastEditable.isConnected && isEditableEl(lastEditable) && usableTarget(lastEditable)) {
+      return lastEditable
+    }
+    return null
+  }
+
+  document.addEventListener(
+    'focusin',
+    (e) => {
+      if (isEditableEl(e.target)) lastEditable = e.target
+    },
+    true,
+  )
+
+  /** 解锁窗口解锁后发来 fill 时，要填回右键时那个框，以及只填哪个字段 */
+  let pendingFill = null
+
+  /**
+   * 只往**这一个**框写值：不配对、不猜。
+   *
+   * 与 `fillInto()` 的区别是刻意的：`fillInto()` 会按配对关系把另一半填到别的框里
+   * （浮层/弹窗点条目时要的就是整组），而右键菜单的语义是"填我点的这个框"。
+   */
+  function fillSingle(el, value) {
+    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+      setValue(el, value)
+    } else {
+      // contenteditable：没有 value，聚焦后插入文本（execCommand 虽已废弃，但仍是唯一稳的跨站方案）
+      el.focus()
+      const sel = window.getSelection()
+      const range = document.createRange()
+      range.selectNodeContents(el)
+      sel.removeAllRanges()
+      sel.addRange(range)
+      let inserted = false
+      try {
+        inserted = document.execCommand('insertText', false, value)
+      } catch {
+        inserted = false
+      }
+      if (!inserted) {
+        el.textContent = value
+        el.dispatchEvent(new Event('input', { bubbles: true }))
+      }
+    }
+    el.dispatchEvent(new Event('blur', { bubbles: true }))
+    el.focus()
+    return { ok: true }
+  }
+
   function setValue(el, value) {
-    const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')
+    // textarea 与 input 是两个不同的原型：用错会抛 Illegal invocation
+    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+    const desc = Object.getOwnPropertyDescriptor(proto, 'value')
     if (desc?.set) desc.set.call(el, value)
     else el.value = value
     el.dispatchEvent(new Event('input', { bubbles: true }))
@@ -122,7 +221,7 @@
    * 这样从哪个框点的图标都能整组填上。
    */
   function fillInto(anchor, { username, password }) {
-    if (!anchor || !visible(anchor)) {
+    if (!usableTarget(anchor)) {
       return { ok: false, message: '输入框不可用，刷新页面再试' }
     }
 
@@ -545,17 +644,27 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
     bubbleTimer = setTimeout(closeBubble, 2400)
   }
 
-  /** 提交时先问一句"这个站点有没有这个用户名"，再决定气泡文案是"保存"还是"覆盖" */
+  /**
+   * 提交时先问一句"这个站点有没有这个账号、密码是不是已经一样了"，
+   * 再决定：不打扰 / "保存" / "覆盖"。
+   */
   async function offerSave(data, duringSubmit) {
     const key = askKey(data.url, data.username)
     const last = asked.get(key)
     if (last && Date.now() - last < 5 * 60 * 1000) return
 
-    const r = await bg('saveCheck', { url: data.url, username: data.username })
+    // 带上刚提交的密码：桥只在"同站点同用户名"命中时才解密比一次，其余情况零成本
+    const r = await bg('saveCheck', { url: data.url, username: data.username, password: data.password })
     // 应用没开 / 未配对：弹了也存不进去，别打扰
     if (!r) return
     // 锁定是例外：仍然告诉用户"有这个账号可以保存"，点保存时再提示去解锁
     if (!r.ok && r.code !== 'LOCKED') return
+
+    // 密码和库里已经一致 → 什么都不用做。还弹"要不要覆盖"会让用户以为要改写什么
+    if (r.ok && r.exists && r.samePassword === true) {
+      asked.set(key, Date.now())
+      return
+    }
 
     if (duringSubmit) {
       // 登录后往往立刻跳走：把这一份交给 background 暂存（session 存储、内存、60s、单条），
@@ -704,19 +813,221 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
     true,
   )
 
+  /* ---------------- 右键菜单：填入账号密码 ---------------- */
+
+  /**
+   * 右键菜单「KPVault → 填入账号 / 填入密码」的落点。
+   *
+   * 语义就一条：**填到右键时那个框**。不找配对框、不判断"像不像登录框"、
+   * 不兜底到页面第一个密码框 —— 用户点的是哪个框就填哪个，猜错了比填不进去更糟。
+   *
+   * 两个字段的差别只在数据来源：
+   *   - 账号：直接用扩展缓存里的用户名，**不解密**，所以库锁定也能填；
+   *   - 密码：必须 `reveal`（会解锁/确认），锁定时先存锚点再开解锁窗口。
+   */
+  async function fillAtEntry(entry, anchor, field) {
+    if (!anchor || !anchor.isConnected) {
+      return { ok: false, message: '没找到要填入的输入框：先点一下输入框再右键' }
+    }
+    if (!isEditableEl(anchor)) {
+      return { ok: false, message: '这个元素不是输入框，无法填入' }
+    }
+    if (!usableTarget(anchor)) {
+      return { ok: false, message: '这个输入框当前不可编辑（隐藏、只读或禁用）' }
+    }
+
+    const done = (res) => {
+      if (!res.ok) return { ok: false, message: res.message || '填充失败' }
+      closePanel()
+      hideOverlay()
+      closeFillPanel()
+      return { ok: true }
+    }
+
+    // ---- 只填账号：用户名就在扩展缓存里，不解密 ----
+    if (field === 'username') {
+      const username = String(entry.u || '')
+      if (!username) return { ok: false, message: '这个条目没有用户名' }
+      return done(fillSingle(anchor, username))
+    }
+
+    // ---- 只填密码：必须 reveal ----
+    const r = await bg('reveal', { path: entry.p, url: location.href })
+
+    if (r && r.code === 'LOCKED') {
+      // 解锁窗口解锁后会发 fill；记住锚点与字段，别让它去填页面里别的框
+      pendingFill = { anchor, field: 'password' }
+      closePanel()
+      hideOverlay()
+      closeFillPanel()
+      await bg('openUnlock', { path: entry.p, title: entry.t })
+      return { ok: true }
+    }
+    if (!r || !r.ok) return { ok: false, message: (r && r.message) || '获取密码失败' }
+    if (!r.password) return { ok: false, message: '这个条目没有密码' }
+
+    return done(fillSingle(anchor, r.password))
+  }
+
+  /** 候选面板：右键命中的站点有多条账号时，让用户先选一条再填 */
+  let fillPanel = null
+
+  function closeFillPanel() {
+    if (!fillPanel) return
+    fillPanel.host.remove()
+    fillPanel = null
+    window.removeEventListener('keydown', onFillKey, true)
+    window.removeEventListener('mousedown', onFillOutside, true)
+  }
+
+  function onFillKey(e) {
+    if (e.key !== 'Escape') return
+    e.stopPropagation()
+    closeFillPanel()
+  }
+
+  /** 点面板外关闭。closed shadow 里的事件在外部监听时会被重定向到 host，只能靠 composedPath 判断 */
+  function onFillOutside(e) {
+    if (!fillPanel) return
+    const path = typeof e.composedPath === 'function' ? e.composedPath() : []
+    if (path.includes(fillPanel.host)) return
+    closeFillPanel()
+  }
+
+  const FILL_PANEL_CSS =
+    OVERLAY_CSS +
+    `
+.kp-fill-wrap { ${FONT} color: #e6e8ee; width: 280px; max-height: 300px; overflow-y: auto; box-sizing: border-box;
+  background: #111318; border: 1px solid #2a2f3a; border-radius: 8px; padding: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); }
+.kp-close { float: right; background: none; border: none; padding: 0 2px; color: #8b93a7; font: inherit; cursor: pointer; }
+.kp-close:hover { color: #e6e8ee; }
+.kp-err { padding: 6px 4px 0; font-size: 11px; color: #ff8b8b; }
+.kp-err.hidden { display: none; }
+`
+
+  /**
+   * `anchor` 在打开面板时就抓住：点面板按钮会让焦点转移，
+   * 之后再读 activeElement 就不是用户右键的那个框了。
+   */
+  function openFillPanel(items, anchor, field) {
+    closeFillPanel()
+    closePanel()
+    hideOverlay()
+
+    const host = document.createElement('div')
+    host.style.cssText = 'position:fixed;right:16px;top:16px;z-index:2147483647;'
+    const shadow = host.attachShadow({ mode: 'closed' })
+
+    const style = document.createElement('style')
+    style.textContent = FILL_PANEL_CSS
+
+    const wrap = document.createElement('div')
+    wrap.className = 'kp-fill-wrap'
+
+    const head = document.createElement('div')
+    head.className = 'kp-head'
+    const label = field === 'password' ? '填入密码' : '填入账号'
+    head.textContent = `${label} · 选择账号`
+    const close = document.createElement('button')
+    close.type = 'button'
+    close.className = 'kp-close'
+    close.textContent = '×'
+    close.title = '关闭'
+    close.addEventListener('click', closeFillPanel)
+    head.appendChild(close)
+
+    const list = document.createElement('div')
+    list.className = 'kp-list'
+    const msg = document.createElement('div')
+    msg.className = 'kp-err hidden'
+
+    const showMsg = (text) => {
+      msg.textContent = text
+      msg.classList.toggle('hidden', !text)
+    }
+
+    for (const it of items) {
+      const btn = document.createElement('button')
+      btn.type = 'button'
+      btn.className = 'kp-item'
+      const n = document.createElement('span')
+      n.className = 'n'
+      n.textContent = it.t || '(无标题)'
+      const s = document.createElement('span')
+      s.className = 's'
+      s.textContent = [it.u, it.h].filter(Boolean).join(' · ') || '(无用户名)'
+      btn.append(n, s)
+      btn.addEventListener('click', async () => {
+        showMsg('正在填入…')
+        const res = await fillAtEntry(it, anchor, field)
+        // 失败就留在面板里说明原因，别把一个说不清的错误丢给 background 去弹提示
+        if (!res.ok) showMsg(res.message || '填入失败')
+      })
+      list.appendChild(btn)
+    }
+
+    const foot = document.createElement('div')
+    foot.className = 'kp-foot'
+    foot.textContent = `点一条即可${field === 'password' ? '填入密码' : '填入账号'} · Esc 关闭`
+
+    wrap.append(head, list, msg, foot)
+    shadow.append(style, wrap)
+    document.documentElement.appendChild(host)
+    fillPanel = { host, shadow }
+
+    window.addEventListener('keydown', onFillKey, true)
+    // 延后一拍：触发右键菜单的那次 mousedown 不该把刚开的面板关掉
+    window.setTimeout(() => window.addEventListener('mousedown', onFillOutside, true), 0)
+  }
+
+  /** background 转来的右键菜单请求：一条就直接填，多条先让用户选 */
+  async function fillFromMenu(payload) {
+    const items = (payload && payload.items) || []
+    const field = payload && payload.field === 'password' ? 'password' : 'username'
+    if (items.length === 0) return { ok: false, message: '这个站点没有匹配的条目' }
+
+    const anchor = editableTarget()
+    if (!anchor) {
+      return { ok: false, message: '请先在要填入的输入框里点一下，再右键' }
+    }
+    if (items.length === 1) return fillAtEntry(items[0], anchor, field)
+
+    openFillPanel(items, anchor, field)
+    return { ok: true }
+  }
+
   /* ---------------- 消息（popup 发来的填充指令） ---------------- */
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg?.scope !== 'kpvault-page') return false
     if (msg.action === 'fill') {
-      const res = fill(msg.payload ?? {})
+      const payload = msg.payload ?? {}
+      // 解锁窗口发来的 fill 没有锚点；如果这次是从右键菜单发起的，就填回当时那个框、且只填那一个字段
+      const pending = pendingFill && pendingFill.anchor && pendingFill.anchor.isConnected ? pendingFill : null
+      pendingFill = null
+      let res
+      if (pending) {
+        const value = pending.field === 'password' ? payload.password : payload.username
+        res = value ? fillSingle(pending.anchor, value) : { ok: false, message: '要填入的内容为空' }
+      } else {
+        res = fill(payload)
+      }
       // 可能是"解锁窗口"发来的一次延迟填充，顺手把浮层收掉
       if (res.ok) {
         closePanel()
         hideOverlay()
+        closeFillPanel()
       }
       sendResponse(res)
       return false
+    }
+    if (msg.action === 'fillFromMenu') {
+      // 异步：要读页面焦点、可能还要 reveal
+      fillFromMenu(msg.payload || {}).then(sendResponse, (e) =>
+        sendResponse({ ok: false, message: String((e && e.message) || e) }),
+      )
+      return true
     }
     if (msg.action === 'collect') {
       sendResponse(collect())
@@ -768,9 +1079,13 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
     if (!r || !r.pending) return
     if (!sameSite(r.pending.url, location.href)) return
 
-    // 再核对一次"新账号还是更新"，避免文案说反
-    const chk = await bg('saveCheck', { url: r.pending.url, username: r.pending.username })
-    if (chk && chk.ok) {
+    // 再核对一次"新账号还是更新"，避免文案说反；密码没变则连气泡都不弹
+    const chk = await bg('saveCheck', {
+      url: r.pending.url,
+      username: r.pending.username,
+      password: r.pending.password,
+    })
+    if (chk && chk.ok && !(chk.exists && chk.samePassword === true)) {
       showSaveBubble({
         update: Boolean(chk.exists),
         username: r.pending.username,

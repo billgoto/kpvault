@@ -392,10 +392,16 @@ export async function startBridge(deps: BrowserBridgeDeps, opts: StartBridgeOpti
       }
 
       /**
-       * `saveCheck`：登录后判断"该站点是否已有这个用户名"，用于决定气泡显示"保存"还是"更新"。
+       * `saveCheck`：登录后判断"该站点是否已有这个账号"，决定要不要弹保存气泡、文案是"保存"还是"覆盖"。
        *
-       * 刻意**只比对用户名**：要判断密码是否相同就得 reveal，那要过一次应用内确认，
-       * 为了一个"文案是保存还是更新"付这个代价不值得。LastPass 在这个位置也是靠用户名 + host 判断。
+       * v1.49 起**可以顺带比对密码**：调用方把候选密码一起送来，命中同用户名时读一次现有条目的密码
+       * （一次 CLI 解密）比较是否相同，`samePassword` 为 true 时扩展**不弹气泡**——
+       * 密码没变还问"要不要覆盖"纯属打扰，用户会以为要改写什么。
+       *
+       * 两个刻意保留的边界：
+       *   1. 比对**只发生在命中同用户名之后**，绝大多数登录（没有同名条目）完全不读密码、零解密；
+       *   2. 这里不走 `deps.confirm` —— 它比较的是"用户刚输入、刚刚提交过的密码"，
+       *      不向调用方返回任何库里的明文，跟 `reveal` 的性质不同。
        */
       case 'saveCheck': {
         if (!deps.isUnlocked()) return { ok: false, code: 'LOCKED', message: 'KPVault 已锁定' }
@@ -403,7 +409,26 @@ export async function startBridge(deps: BrowserBridgeDeps, opts: StartBridgeOpti
         const username = String(body.username ?? '')
         const items = matchEntries(deps.getEntries(), url)
         const hit = username ? items.find((e) => (e.username ?? '') === username) : undefined
-        return { ok: true, exists: Boolean(hit), path: hit?.path ?? '', count: items.length }
+        if (!hit) return { ok: true, exists: false, path: '', count: items.length, samePassword: null }
+
+        const candidate = typeof body.password === 'string' ? body.password : ''
+        if (!candidate) {
+          // 老调用方（不带密码）：保持原行为，只报"这个用户名存在"
+          return { ok: true, exists: true, path: hit.path, count: items.length, samePassword: null }
+        }
+        try {
+          const current = await deps.revealPassword(hit.path)
+          return {
+            ok: true,
+            exists: true,
+            path: hit.path,
+            count: items.length,
+            samePassword: current === candidate,
+          }
+        } catch {
+          // 读不出来就退回老行为：宁可多问一句，不要因为比对失败而漏掉"密码真的变了"的情况
+          return { ok: true, exists: true, path: hit.path, count: items.length, samePassword: null }
+        }
       }
 
       case 'save': {

@@ -381,6 +381,145 @@ async function openUnlockWindow(tabId, entryPath, entryTitle, mode) {
   return win.id
 }
 
+/* ---------------- 右键菜单：KPVault → 填入账号 / 填入密码 ---------------- */
+
+/**
+ * 为什么要有这条入口：页面浮层靠"我们自己识别输入框"（`input[type=password]` 或
+ * `autocomplete=username`），自定义控件、聚焦时机不对的页面会识别不到；
+ * 右键菜单的 `contexts: ['editable']` 由**浏览器**判定命中元素可编辑，覆盖面更宽。
+ *
+ * 关键限制：`OnClickData` 里**没有元素引用、也没有鼠标坐标**，所以"填到哪个框"只能靠
+ * content script 侧的焦点推断（右键 editable 元素时 Chrome 通常会把焦点给它）。
+ * 这个推断逻辑全在 `content.js` 的 `editableTarget()` 里，background 只负责把候选条目与字段送过去。
+ *
+ * 账号与密码拆成两项：只填账号时**完全不需要解密**（用户名就在扩展缓存里），
+ * 连"库锁定"都不影响；只填密码时才走 reveal。
+ */
+const MENU_ROOT = 'kpvault'
+const MENU_FILL_USER = 'kpvault:fill-username'
+const MENU_FILL_PASS = 'kpvault:fill-password'
+
+/** 幂等重建（先 removeAll）：SW 反复唤醒时不会重复创建，改名也只改一处 */
+function buildContextMenus() {
+  chrome.contextMenus.removeAll(() => {
+    void chrome.runtime.lastError
+    // 父项建完再建子项：子项先建会报 "Cannot find menu item with id"，菜单静默变空
+    chrome.contextMenus.create({ id: MENU_ROOT, title: 'KPVault', contexts: ['editable'] }, () => {
+      void chrome.runtime.lastError
+      chrome.contextMenus.create({
+        id: MENU_FILL_USER,
+        parentId: MENU_ROOT,
+        title: '填入账号',
+        contexts: ['editable'],
+      })
+      chrome.contextMenus.create({
+        id: MENU_FILL_PASS,
+        parentId: MENU_ROOT,
+        title: '填入密码',
+        contexts: ['editable'],
+      })
+    })
+  })
+}
+
+// 菜单项由浏览器持久化，SW 空闲退出不会丢；只在安装/更新与浏览器启动时重建即可
+chrome.runtime.onInstalled.addListener(buildContextMenus)
+chrome.runtime.onStartup.addListener(buildContextMenus)
+
+/**
+ * 页面内轻提示。
+ *
+ * 刻意**不依赖 content.js**：右键菜单最常见的场景恰恰是"页面脚本没接上/我们识别不到输入框"，
+ * 那时候 content.js 的消息通道也可能是断的，提示得自己注入。
+ * `activeTab` 会在用户点右键菜单项时授予，脚本注入因此可用。
+ */
+async function toastInPage(tabId, text, isError = false) {
+  if (!tabId) return
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      func: (msg, err) => {
+        const ID = '__kpvault_toast__'
+        const old = document.getElementById(ID)
+        if (old) old.remove()
+        const d = document.createElement('div')
+        d.id = ID
+        d.textContent = msg
+        d.style.cssText = [
+          'position:fixed',
+          'right:16px',
+          'top:16px',
+          'z-index:2147483647',
+          'max-width:300px',
+          'padding:8px 12px',
+          'border-radius:8px',
+          'font:13px/1.5 system-ui,-apple-system,"Microsoft YaHei",sans-serif',
+          'box-shadow:0 6px 20px rgba(0,0,0,.35)',
+          `background:${err ? '#2a1717' : '#1a1d25'}`,
+          `color:${err ? '#ff8b8b' : '#e6e8ee'}`,
+          `border:1px solid ${err ? '#6b2a2a' : '#2a2f3a'}`,
+        ].join(';')
+        document.body.appendChild(d)
+        setTimeout(() => d.remove(), 2600)
+      },
+      args: [text, Boolean(isError)],
+    })
+  } catch {
+    /* 页面不允许注入（chrome://、PDF 阅读器等）：静默，剪贴板结果本身仍可感知 */
+  }
+}
+
+/**
+ * 菜单点击：把候选条目交给页面，由页面负责"填到哪个框、怎么填"。
+ *
+ * 分流放在 content 里而不是这里，理由是只有页面侧看得见 DOM：
+ * `editableTarget()` 要读焦点、`fillInto()` 要配对用户名框。
+ * 这里只处理"连页面都没接上"和"页面明确报错"两种反馈。
+ */
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+  void handleMenuClick(info, tab)
+})
+
+async function handleMenuClick(info, tab) {
+  const id = String(info.menuItemId || '')
+  const field = id === MENU_FILL_USER ? 'username' : id === MENU_FILL_PASS ? 'password' : ''
+  if (!field) return
+
+  const tabId = tab?.id
+  if (!tabId) return
+
+  // iframe 里右键时 pageUrl 是顶层页、frameUrl 是 iframe：优先顶层，匹配不到再退一步
+  const url = info.pageUrl || info.frameUrl || tab?.url || ''
+
+  const cache = await readCache()
+  if (!cache || !cache.entries) {
+    await toastInPage(tabId, '还没有账号缓存：点扩展图标解锁一次后再试', true)
+    return
+  }
+
+  const items = KP.matchEntries(cache.entries, url).slice(0, 20)
+  if (items.length === 0) {
+    const host = KP.pageHost(url) || '当前页面'
+    await toastInPage(tabId, `${host} 没有匹配的条目`, true)
+    return
+  }
+
+  let res = null
+  try {
+    res = await chrome.tabs.sendMessage(tabId, {
+      scope: 'kpvault-page',
+      action: 'fillFromMenu',
+      payload: { items, field },
+    })
+  } catch {
+    // 页面脚本没接上（扩展重载前就打开的页面）：这是右键菜单最想补的场景，必须说清楚
+    await toastInPage(tabId, '页面脚本没连上：刷新这个页面后重试', true)
+    return
+  }
+
+  if (res && res.ok === false) await toastInPage(tabId, res.message || '填入失败', true)
+}
+
 /* ---------------- 消息路由 ---------------- */
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -410,6 +549,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         case 'cache':
           sendResponse({ ok: true, cache: await readCache() })
           return
+
+        /** 让 background 在某个 tab 里弹一条提示（解锁窗口用完即关，自己注入不了） */
+        case 'toast': {
+          const p = msg.payload || {}
+          await toastInPage(Number(p.tabId) || 0, String(p.text || ''), Boolean(p.err))
+          sendResponse({ ok: true })
+          return
+        }
         case 'badgeRefresh':
           await badgeForActiveTab()
           sendResponse({ ok: true })

@@ -507,14 +507,55 @@ describe('本地桥（鉴权与协议）', () => {
     expect(body.exists).toBe(false)
   })
 
-  it('saveCheck：只比对用户名，不读密码（不弹确认框）', async () => {
+  it('saveCheck：不带密码时保持老行为（samePassword=null，不弹确认框）', async () => {
     const url = await boot()
-    await call(
+    const res = await call(
       url,
       { type: 'saveCheck', url: 'https://github.com/login', username: 'alice' },
       { origin: EXT_ORIGIN, token: TEST_TOKEN },
     )
+    const body = (await res.json()) as { exists: boolean; samePassword: boolean | null }
+    expect(body.exists).toBe(true)
+    expect(body.samePassword).toBeNull()
     expect(lastConfirm).toBeNull()
+  })
+
+  it('saveCheck：带上的密码与库里一致 → samePassword=true（扩展据此不打扰）', async () => {
+    const url = await boot(true)
+    const res = await call(
+      url,
+      { type: 'saveCheck', url: 'https://github.com/login', username: 'alice', password: 'pw-for-work/github' },
+      { origin: EXT_ORIGIN, token: TEST_TOKEN },
+    )
+    const body = (await res.json()) as { ok: boolean; exists: boolean; samePassword: boolean }
+    expect(body.ok).toBe(true)
+    expect(body.exists).toBe(true)
+    expect(body.samePassword).toBe(true)
+    // 比对不该触发"是否允许取密码"的人工确认：它不向调用方交出任何明文
+    expect(lastConfirm).toBeNull()
+  })
+
+  it('saveCheck：密码变了 → samePassword=false（气泡显示"覆盖"）', async () => {
+    const url = await boot(true)
+    const res = await call(
+      url,
+      { type: 'saveCheck', url: 'https://github.com/login', username: 'alice', password: 'brand-new' },
+      { origin: EXT_ORIGIN, token: TEST_TOKEN },
+    )
+    const body = (await res.json()) as { samePassword: boolean }
+    expect(body.samePassword).toBe(false)
+  })
+
+  it('saveCheck：没有同名条目时不读密码（samePassword=null）', async () => {
+    const url = await boot(true)
+    const res = await call(
+      url,
+      { type: 'saveCheck', url: 'https://github.com/login', username: 'bob', password: 'x' },
+      { origin: EXT_ORIGIN, token: TEST_TOKEN },
+    )
+    const body = (await res.json()) as { exists: boolean; samePassword: boolean | null }
+    expect(body.exists).toBe(false)
+    expect(body.samePassword).toBeNull()
   })
 
   it('saveCheck：锁定态直接拒绝', async () => {
