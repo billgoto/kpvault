@@ -16,7 +16,7 @@ import { buildIndex, checkKdf, VaultError, type IndexResult } from '../vault'
 import { createDatabase } from '../vault/create'
 import {
   addEntry, createGroup, editEntry, moveEntry, normalizeGroup, readPassword, removeEntry, removeGroup,
-  renameGroup, searchEntries, showEntry,
+  renameGroup, sanitizeTitle, searchEntries, showEntry, uniqueTitle,
 } from '../vault/ops'
 import {
   buildPreview, decodeCsvBuffer, importRecords, MAX_IMPORT_BYTES, parseImportCsv, type CsvRecord,
@@ -1246,27 +1246,30 @@ export function registerIpc(ctx: IpcContext): void {
     return readPassword(cli.path, dbPath, secret, entryPath)
   }
 
-  /** 浏览器保存登录：走写队列（写前备份 + 重建索引） */
   /**
-   * 条目标题清洗（浏览器保存用）。
+   * 浏览器保存的一律落在这个组。
    *
-   * 页面 title 是外部输入，直接当条目名会踩两件事：① 含 `/` 会被当成 KeePass 的路径分隔，
-   * 写出意料之外的多级条目；② 常见"登录 - XXX - 官网"这类长文案，截断避免路径过长。
+   * 标题清洗（`sanitizeTitle`）与重名后缀（`uniqueTitle`）都在 `vault/ops`：
+   * 页面 title 是外部输入，含 `/` 会被当成 KeePass 的层级分隔，长度也要截断。
    */
-  const sanitizeEntryTitle = (raw: string | undefined): string => {
-    const t = String(raw ?? '')
-      .replace(/[\r\n\t]+/g, ' ')
-      .replace(/[\\/]+/g, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
-    return t.length > 60 ? t.slice(0, 60).trim() : t
-  }
+  const BROWSER_GROUP = '浏览器'
 
+  /**
+   * 浏览器保存登录：走写队列（写前备份 + 重建索引）。
+   *
+   * 两种落点：
+   *   1. 带 `path`（扩展里显示「覆盖」时传来的命中条目）→ **改那一条的密码**，
+   *      不新建。早期版本不带 path，于是"覆盖"其实是在 add，撞上同名条目后
+   *      直接失败（用户看到「本地处理失败」）—— 按钮文案和实际行为不一致。
+   *   2. 不带 path → 新建；同名不再失败，自动加 ` (2)`、` (3)` 后缀
+   *      （同一个站点存第二个账号时页面标题必然相同，见 `ops.uniqueTitle`）。
+   */
   const saveForBrowser = async (input: {
     url: string
     username: string
     password: string
     title?: string
+    path?: string
   }): Promise<string> => {
     const cli = ctx.getCli()
     const dbPath = ctx.config.get().vaultPath
@@ -1274,15 +1277,34 @@ export function registerIpc(ctx: IpcContext): void {
     if (!cli.ok || !cli.path || !dbPath || !secret) throw new Error('CLI 或会话不可用')
     ctx.session.touch()
 
+    // 只认索引里真实存在的路径：path 来自扩展，不能当成任意写入目标
+    const wanted = String(input.path ?? '').trim()
+    const existing = wanted ? ctx.getEntries().find((e) => e.path === wanted) : undefined
+
     let created = ''
     const r = await runWrite(secret, async () => {
+      if (existing) {
+        // 只改密码；URL 仅在原来为空时补上（保留用户/回调地址已有的写法）
+        await editEntry(cli.path!, dbPath, secret, existing.path, {
+          password: input.password,
+          ...(existing.url ? {} : { url: input.url }),
+        })
+        created = existing.path
+        return
+      }
+
+      const title = uniqueTitle(
+        new Set(ctx.getEntries().map((e) => e.path)),
+        BROWSER_GROUP,
+        sanitizeTitle(input.title) || 'browser',
+      )
       created = await addEntry(
         cli.path!,
         dbPath,
         secret,
         {
-          group: '浏览器',
-          title: sanitizeEntryTitle(input.title) || 'browser',
+          group: BROWSER_GROUP,
+          title,
           username: input.username,
           password: input.password,
           url: input.url,

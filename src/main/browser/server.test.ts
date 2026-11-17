@@ -68,6 +68,10 @@ describe('本地桥（鉴权与协议）', () => {
   /** 索引版本：测试里手动 bump，模拟"库变了" */
   let indexRev = 0
   let rev = 'rev1'
+  /** saveLogin 收到的入参：断言"覆盖时有没有把命中路径转给主进程" */
+  let lastSaveLogin: { url: string; username: string; password: string; title?: string; path?: string } | null = null
+  /** 让测试模拟 saveLogin 抛错（条目重名、备份失败…） */
+  let saveLoginError = ''
 
   async function boot(confirmResult = true): Promise<string> {
     handle = await startBridge(
@@ -101,7 +105,11 @@ describe('本地桥（鉴权与协议）', () => {
         copyText: async (text) => {
           copied.push(text)
         },
-        saveLogin: async (input) => `浏览器/${input.title}`,
+        saveLogin: async (input) => {
+          lastSaveLogin = input
+          if (saveLoginError) throw new Error(saveLoginError)
+          return input.path ? input.path : `浏览器/${input.title}`
+        },
         confirm: async (req) => {
           lastConfirm = { kind: req.kind, title: req.title }
           return confirmResult
@@ -122,6 +130,8 @@ describe('本地桥（鉴权与协议）', () => {
     unlockCalls = 0
     lastPassword = ''
     unlockResult = { ok: true }
+    lastSaveLogin = null
+    saveLoginError = ''
   })
 
   function call(url: string, body: unknown, opts: { origin?: string; token?: string } = {}) {
@@ -330,6 +340,51 @@ describe('本地桥（鉴权与协议）', () => {
       { origin: EXT_ORIGIN, token: TEST_TOKEN },
     )
     expect(((await noTitle.json()) as { path: string }).path).toBe('浏览器/github')
+  })
+
+  it('save 带上命中路径时原样转给主进程（扩展点「覆盖」走的是改写，不是新建）', async () => {
+    const url = await boot()
+    const res = await call(
+      url,
+      {
+        type: 'save',
+        url: 'https://github.com/login',
+        username: 'alice',
+        password: 'p2',
+        title: '登录 - GitHub',
+        path: 'work/github',
+      },
+      { origin: EXT_ORIGIN, token: TEST_TOKEN },
+    )
+    const body = (await res.json()) as { ok: boolean; path: string }
+    expect(body.ok).toBe(true)
+    expect(body.path).toBe('work/github')
+    expect(lastSaveLogin?.path).toBe('work/github')
+  })
+
+  it('save 不带 path 时不传 path 字段（新建）', async () => {
+    const url = await boot()
+    await call(
+      url,
+      { type: 'save', url: 'https://github.com/login', username: 'alice', password: 'p2', title: '登录 - GitHub' },
+      { origin: EXT_ORIGIN, token: TEST_TOKEN },
+    )
+    expect(lastSaveLogin?.path).toBeUndefined()
+  })
+
+  it('处理失败时回真实原因，不再一律「本地处理失败」（回归：重名/备份失败全都看不到）', async () => {
+    const url = await boot()
+    saveLoginError = '操作失败，请查看日志'
+    const res = await call(
+      url,
+      { type: 'save', url: 'https://github.com/login', username: 'alice', password: 'p2', title: 'GitHub' },
+      { origin: EXT_ORIGIN, token: TEST_TOKEN },
+    )
+    const body = (await res.json()) as { ok: boolean; code: string; message: string }
+    expect(body.ok).toBe(false)
+    expect(body.code).toBe('INTERNAL')
+    expect(body.message).toBe('操作失败，请查看日志')
+    expect(body.message).not.toBe('本地处理失败')
   })
 
   it('未知 type → BAD_TYPE，不崩', async () => {

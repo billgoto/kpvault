@@ -14,7 +14,7 @@
  *  3. 重复标题不能覆盖已有条目（`add` 对已存在路径会失败），这里自动加 ` (2)` 后缀。
  */
 
-import { addEntry, normalizeGroup } from './ops'
+import { addEntry, normalizeGroup, sanitizeTitle, uniqueTitle } from './ops'
 import { VaultError } from './index'
 import type { CsvImportRowSample, NewEntry } from '../../shared/types'
 
@@ -26,8 +26,9 @@ export const MAX_IMPORT_BYTES = 20 * 1024 * 1024
 export const SAMPLE_LIMIT = 5
 /** 预览 / 结果里最多回传多少条跳过与失败明细 */
 export const DETAIL_LIMIT = 20
-/** 条目名长度上限（`add` 之后会变成文件里的路径段，过长难管理） */
-const TITLE_MAX = 60
+
+/** 标题清洗与重名后缀都在 `ops`（浏览器保存共用同一套规则，别再各写一份） */
+export { sanitizeTitle }
 
 export interface CsvRecord {
   /** 文件里的物理行号（1 起），用于错误定位 */
@@ -191,16 +192,6 @@ export function parseCsvTable(text: string, delimiter?: string): CsvRow[] {
   return rows
 }
 
-/** 标题清洗：去掉路径分隔符与控制字符（`/` 在 KeePass 里是层级分隔，必须换成空格） */
-export function sanitizeTitle(raw: string): string {
-  const t = String(raw ?? '')
-    .replace(/[\r\n\t]+/g, ' ')
-    .replace(/[\\/]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-  return t.length > TITLE_MAX ? t.slice(0, TITLE_MAX).trim() : t
-}
-
 /** 标题缺省时用域名兜底：`https://www.example.com/login` → `example.com` */
 function hostOfUrl(url: string): string {
   const raw = url.trim()
@@ -359,7 +350,6 @@ export async function importRecords(
     if (!r) return baseGroup
     return baseGroup ? `${baseGroup}/${r}` : r
   }
-  const pathOf = (group: string, title: string): string => (group ? `${group}/${title}` : title)
 
   let imported = 0
   let failed = 0
@@ -367,21 +357,11 @@ export async function importRecords(
   const errors: ImportOutcome['errors'] = []
   const total = records.length
 
-  const uniqueTitle = (base: string, group: string): string => {
-    if (!taken.has(pathOf(group, base))) return base
-    for (let n = 2; n < 10_000; n += 1) {
-      const suffix = ` (${n})`
-      const room = TITLE_MAX - suffix.length
-      const cand = `${base.length > room ? base.slice(0, room).trim() : base}${suffix}`
-      if (!taken.has(pathOf(group, cand))) return cand
-    }
-    return `${base.slice(0, 20).trim()} ${Date.now()}`
-  }
-
   for (let i = 0; i < records.length; i += 1) {
     const rec = records[i]
     const group = fullGroup(rec.group)
-    const title = uniqueTitle(rec.title, group)
+    // 重名不覆盖：`taken` 会被就地更新，所以本批内重复也会依次拿到 (2)/(3)
+    const title = uniqueTitle(taken, group, rec.title)
     if (title !== rec.title) renamed += 1
 
     const entry: NewEntry = {

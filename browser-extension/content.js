@@ -570,10 +570,14 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
     return `${hostOf(url)}|${username}`
   }
 
-  function showSaveBubble({ update, username, password, url, title }) {
+  function showSaveBubble({ update, username, password, url, title, path }) {
     const b = bubbleHost()
     const card = b.card
     card.textContent = ''
+
+    // 覆盖时要告诉桥"改哪一条"。没有这个路径，`save` 只会 add ——
+    // 同一个站点存第二个账号时标题相同、add 直接失败（表现为「本地处理失败」）。
+    const target = update ? String(path || '') : ''
 
     const t = document.createElement('div')
     t.className = 't'
@@ -605,7 +609,7 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
     save.addEventListener('click', async () => {
       save.disabled = true
       save.textContent = '保存中…'
-      const r = await bg('save', { url, username, password, title: saveTitle })
+      const r = await bg('save', { url, username, password, title: saveTitle, path: target })
       if (r && r.ok) {
         msg.textContent = `已保存：${r.path}`
         if (bubbleTimer) clearTimeout(bubbleTimer)
@@ -617,7 +621,7 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
       if (r && r.code === 'LOCKED') {
         // 不再要求"先去应用里解锁、回来再点一次"：记住这份数据，弹独立解锁窗口，
         // 解锁成功后由窗口通过 takeSaveIntent 取走并直接完成保存。
-        pendingSaveIntent = { url, username, password, title: saveTitle }
+        pendingSaveIntent = { url, username, password, title: saveTitle, path: target }
         msg.textContent = '已弹出解锁窗口，解锁后会自动保存'
         await bg('openUnlock', { mode: 'save', title: saveTitle || hostOf(url) })
         return
@@ -671,7 +675,7 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
       // 新页面加载时再接手上；不跳转（SPA）的话气泡就在本页显示
       void bg('rememberPending', data)
     }
-    showSaveBubble({ update: Boolean(r.exists), ...data })
+    showSaveBubble({ update: Boolean(r.exists), path: r.path || '', ...data })
     asked.set(key, Date.now())
   }
 
@@ -1088,6 +1092,7 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
     if (chk && chk.ok && !(chk.exists && chk.samePassword === true)) {
       showSaveBubble({
         update: Boolean(chk.exists),
+        path: chk.path || '',
         username: r.pending.username,
         password: r.pending.password,
         url: r.pending.url,

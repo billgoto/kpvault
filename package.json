@@ -1,6 +1,6 @@
 {
   "name": "kpvault",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "description": "KeePassXC 的自用前端（不打包 KeePassXC，运行时定位 keepassxc-cli）",
   "main": "./out/main/index.js",
   "author": "",

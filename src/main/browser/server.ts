@@ -69,8 +69,20 @@ export interface BrowserBridgeDeps {
    * 实现方应复用主界面那套"25 秒后自动清除 + 清除前比对内容"。
    */
   copyText: (text: string) => Promise<void>
-  /** 保存登录：由调用方负责确认 */
-  saveLogin: (input: { url: string; username: string; password: string; title?: string }) => Promise<string>
+  /**
+   * 保存登录：由调用方负责去重与落点。
+   *
+   * `path` 非空 = 覆盖这一条（扩展里显示「覆盖」时给的命中条目）；为空 = 新建。
+   * 重名（同一个站点存第二个账号）必须由实现方自动改名，**不能抛错** ——
+   * 抛错在扩展侧只能显示成一句「本地处理失败」。
+   */
+  saveLogin: (input: {
+    url: string
+    username: string
+    password: string
+    title?: string
+    path?: string
+  }) => Promise<string>
   /** 请求用户确认（返回 false 表示拒绝） */
   /** 只用于 reveal / copy：把明文交出去之前必须人工确认（save 不弹，见 save 分支的说明） */
   confirm: (req: {
@@ -257,8 +269,16 @@ export async function startBridge(deps: BrowserBridgeDeps, opts: StartBridgeOpti
       const result = await dispatch(body)
       json(res, 200, result, allowOrigin)
     } catch (err) {
-      log(`处理失败：${err instanceof Error ? err.message : String(err)}`)
-      json(res, 200, { ok: false, code: 'INTERNAL', message: '本地处理失败' }, allowOrigin)
+      /**
+       * 不再一律回「本地处理失败」：那句话把真正的原因（条目重名、备份失败、
+       * 库被外部改过…）全吞掉了，用户在扩展里只能看到一个无从下手的提示。
+       * 这些 message 本来就是给用户看的中文文案（`ERROR_MESSAGE` / runWrite），不含路径细节。
+       */
+      const raw = err instanceof Error ? err.message : String(err)
+      const message = (raw || '本地处理失败').slice(0, 200)
+      const code = typeof (err as { code?: unknown })?.code === 'string' ? String((err as { code: string }).code) : 'INTERNAL'
+      log(`处理失败（${body.type ?? '?'}）：${raw}`)
+      json(res, 200, { ok: false, code, message }, allowOrigin)
     }
   }
 
@@ -445,7 +465,9 @@ export async function startBridge(deps: BrowserBridgeDeps, opts: StartBridgeOpti
         const host = hostOf(url)
         // 标题优先用扩展传来的页面 title（v1.31），空才回退到域名首段
         const title = String(body.title ?? '').trim() || (host ? host.split('.')[0] : 'browser')
-        const path = await deps.saveLogin({ url, username, password, title })
+        // 覆盖既有条目时扩展会带上命中路径；重名由调用方自动加后缀，桥不负责判断
+        const target = typeof body.path === 'string' ? body.path.trim() : ''
+        const path = await deps.saveLogin({ url, username, password, title, ...(target ? { path: target } : {}) })
         return { ok: true, path }
       }
 

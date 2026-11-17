@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { beforeAll, describe, expect, it } from 'vitest'
 import {
   addEntry, createGroup, editEntry, moveEntry, normalizeGroup, parseShowOutput, readPassword,
-  removeEntry, removeGroup, renameGroup, searchEntries, showEntry,
+  removeEntry, removeGroup, renameGroup, sanitizeTitle, searchEntries, showEntry, uniqueTitle,
 } from './ops'
 import { createDatabase } from './create'
 import { buildIndex } from './index'
@@ -96,6 +96,41 @@ describe('normalizeGroup', () => {
   it('拒绝 . 与 ..', () => {
     expect(() => normalizeGroup('Work/../etc')).toThrow()
     expect(() => normalizeGroup('./Work')).toThrow()
+  })
+})
+
+describe('sanitizeTitle / uniqueTitle', () => {
+  it('标题里的 / 与 \\ 换成空格（否则会被当成层级分隔）', () => {
+    expect(sanitizeTitle('a/b\\c')).toBe('a b c')
+    expect(sanitizeTitle('  多  空格\n换行 ')).toBe('多 空格 换行')
+  })
+
+  it('超长标题截断到 TITLE_MAX', () => {
+    expect(sanitizeTitle('x'.repeat(200)).length).toBe(60)
+  })
+
+  it('没重名时原样返回', () => {
+    expect(uniqueTitle(new Set(['浏览器/别的']), '浏览器', 'GitHub')).toBe('GitHub')
+  })
+
+  /**
+   * 用户报过的 bug：同一个站点存第二个账号，页面标题一样 → `add` 撞路径直接失败，
+   * 扩展里只看到「本地处理失败」。重名必须自动加后缀，不能让写入失败。
+   */
+  it('重名依次加 (2)/(3)，并跳过已被占用的序号', () => {
+    const taken = new Set(['浏览器/GitHub', '浏览器/GitHub (2)', '浏览器/GitHub (4)'])
+    expect(uniqueTitle(taken, '浏览器', 'GitHub')).toBe('GitHub (3)')
+  })
+
+  it('加后缀后仍不超过 TITLE_MAX', () => {
+    const base = 'x'.repeat(60)
+    const got = uniqueTitle(new Set([`浏览器/${base}`]), '浏览器', base)
+    expect(got.endsWith(' (2)')).toBe(true)
+    expect(got.length).toBeLessThanOrEqual(60)
+  })
+
+  it('根组（group 为空）时按裸标题查重', () => {
+    expect(uniqueTitle(new Set(['GitHub']), '', 'GitHub')).toBe('GitHub (2)')
   })
 })
 

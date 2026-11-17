@@ -35,6 +35,8 @@ async function saveAfterUnlock() {
     username: intent.username,
     password: intent.password,
     title: intent.title,
+    // 「覆盖」时页面会带上命中路径；没有就是新建（同名由主进程自动加后缀）
+    path: intent.path || '',
   })
   if (!saved || !saved.ok) {
     return { ok: false, message: (saved && saved.message) || '解锁成功，但保存失败' }

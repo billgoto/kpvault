@@ -124,6 +124,38 @@ async function ensureGroup(
   }
 }
 
+/** 条目名长度上限：CSV 导入与浏览器保存共用（长标题会让侧栏与路径都难读） */
+export const TITLE_MAX = 60
+
+/** 标题清洗：去掉路径分隔符与控制字符（`/` 在 KeePass 里是层级分隔，必须换成空格） */
+export function sanitizeTitle(raw: string | undefined): string {
+  const t = String(raw ?? '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[\\/]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  return t.length > TITLE_MAX ? t.slice(0, TITLE_MAX).trim() : t
+}
+
+/**
+ * 在 `taken`（已有的**相对路径**集合）里为 `base` 找一个不冲突的条目名。
+ *
+ * 为什么必须有：`add` 对已存在的路径**直接失败**，而同一个站点存第二个账号时
+ * 页面标题必然一模一样（同一个登录页），于是 `浏览器/<标题>` 撞车 ——
+ * 浏览器扩展侧只看到「本地处理失败」。CSV 导入也共用这套后缀规则（` (2)`、` (3)`…）。
+ */
+export function uniqueTitle(taken: Set<string>, group: string, base: string): string {
+  const pathOf = (t: string): string => (group ? `${group}/${t}` : t)
+  if (!taken.has(pathOf(base))) return base
+  for (let n = 2; n < 10_000; n += 1) {
+    const suffix = ` (${n})`
+    const room = TITLE_MAX - suffix.length
+    const cand = `${base.length > room ? base.slice(0, room).trim() : base}${suffix}`
+    if (!taken.has(pathOf(cand))) return cand
+  }
+  return `${base.slice(0, 20).trim()} ${Date.now()}`
+}
+
 export async function addEntry(
   cliPath: string,
   dbPath: string,

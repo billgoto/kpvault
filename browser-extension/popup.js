@@ -629,13 +629,31 @@ $('savePage').addEventListener('click', async () => {
     return
   }
 
-  await savePageData({
-    url: got.url || tab.url,
+  const url = got.url || tab.url
+  const payload = {
+    url,
     username: got.username,
     password: got.password,
     // 条目名用页面标题（v1.31），没有就交给主进程回退到域名
     title: got.title || tab.title || '',
-  })
+    path: '',
+  }
+
+  /**
+   * 先核对"这个站点有没有这个账号"：有就覆盖那一条，没有才新建。
+   * 不核对的话，同一账号再存一次会走 add —— 同名路径 add 必然失败
+   * （同站点第二个账号也一样，所以主进程侧另有重名加后缀的兜底）。
+   */
+  const chk = await rpc('saveCheck', { url, username: got.username, password: got.password })
+  if (chk?.ok && chk.exists) {
+    if (chk.samePassword === true) {
+      setStatus('这个账号的密码和库里一致，无需保存', 'ok')
+      return
+    }
+    payload.path = chk.path || ''
+  }
+
+  await savePageData(payload)
 })
 
 /**
