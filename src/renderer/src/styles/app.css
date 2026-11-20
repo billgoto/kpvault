@@ -1204,7 +1204,7 @@ button.mini {
   animation: spin 0.7s linear infinite;
 }
 
-/* ---------- 详情卡片 ---------- */
+/* ---------- 详情卡片（查看 / 编辑共用一套排版） ---------- */
 
 .card h2 {
   margin: 0 0 16px;
@@ -1246,12 +1246,247 @@ dd {
   word-break: break-all;
 }
 
-.pw {
+/*
+ * 卡片头部：标题 + 分组胶囊，下方一条分隔线。
+ * 编辑态与查看态用同一个头，切换时标题位置不跳动。
+ */
+.entry-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  margin-bottom: 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.entry-head > h2 {
+  min-width: 0;
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 分组胶囊：靠右，长路径省略，避免把标题挤成一行省略号 */
+.entry-group {
+  flex: none;
+  max-width: 45%;
+  margin-left: auto;
+  padding: 2px 10px;
+  font-size: 11px;
+  line-height: 1.7;
+  color: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 标签左、值右的两列栅格：同一行里"显示/复制"按钮与密码框等高 */
+.kv {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.kv-row {
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  align-items: center;
+  column-gap: 12px;
+}
+
+.kv-row > dt {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.kv-row > dd {
+  margin: 0;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.6;
+  word-break: break-all;
+}
+
+/* 多行值（备注）：标签对齐首行，不跟着块居中 */
+.kv-row.tall {
+  align-items: start;
+}
+
+.kv-row.tall > dt {
+  padding-top: 4px;
+}
+
+.pw-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.pw-code {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
   font-family: ui-monospace, Consolas, monospace;
+  font-size: 12.5px;
+  letter-spacing: 0.5px;
   background: #0e1015;
   border: 1px solid var(--border);
-  border-radius: 5px;
-  padding: 3px 8px;
+  border-radius: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+
+/* 明文展开时换个描边配色，"现在是明文"这件事故意做得显眼一点 */
+.pw-code.plain {
+  letter-spacing: 0;
+  color: #ffd88a;
+  border-color: #4a3a1a;
+}
+
+/* .mini 原本是列表行内按钮（带 margin-left、padding 4px 8px），这里压成与密码框同高 */
+.pw-row .mini {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  margin: 0;
+  padding: 0 12px;
+  font-size: 12px;
+}
+
+/* 卡片底部操作条：与正文用同一条分隔线断开，主次按钮对齐到同一基线 */
+.card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 20px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+/* 说明文字贴在按钮右侧，不跟着换行断在词中间（放不下时整块换到下一行） */
+.card-actions > .hint {
+  margin: 0 0 0 auto;
+  font-size: 11px;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+.card > .confirm {
+  margin-top: 12px;
+}
+
+/* ---------- 编辑表单 ---------- */
+
+/* 一个字段 = 标签 + 控件，间距全交给 gap，不再靠 label 的 margin 拼节奏 */
+.form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.form-field + .form-field {
+  margin-top: 14px;
+}
+
+.form-field > label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.label-hint {
+  font-size: 11px;
+  opacity: 0.75;
+}
+
+/* 所有控件同高 36px：输入框、带眼睛按钮的密码框、文本域首行都对齐 */
+.form-field input {
+  height: 36px;
+  padding: 0 11px;
+  font-size: 13px;
+}
+
+.form-field input,
+.form-field textarea {
+  border-radius: 8px;
+}
+
+.form-field textarea {
+  min-height: 92px;
+  padding: 9px 11px;
+  font-size: 13px;
+  line-height: 1.6;
+  resize: vertical;
+}
+
+.form-field input:focus,
+.form-field textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(79, 140, 255, 0.13);
+}
+
+.form-field input:disabled,
+.form-field textarea:disabled {
+  opacity: 0.6;
+}
+
+/* 密码框里的眼睛按钮：绝对定位在输入框右端，不占布局宽度 */
+.pw-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.pw-field > input {
+  padding-right: 40px;
+}
+
+.pw-field-btn {
+  position: absolute;
+  right: 4px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+}
+
+.pw-field-btn:hover:not(:disabled) {
+  border-color: transparent;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text);
+}
+
+.pw-field-btn svg {
+  width: 16px;
+  height: 16px;
 }
 
 .notes {

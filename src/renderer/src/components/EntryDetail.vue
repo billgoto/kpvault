@@ -1,11 +1,22 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useEntryStore } from '../stores/entry'
 import { useUiStore } from '../stores/ui'
 import type { EntryDetail } from '../../../shared/types'
 
 const ui = useUiStore()
 const entry = useEntryStore()
+
+/** 编辑态下"看见自己刚敲的密码"——纯展示开关，不参与保存逻辑 */
+const formPwVisible = ref(false)
+
+// 换条目 / 退出编辑后复位，否则下一条进来密码框还是明文的
+watch(
+  () => entry.mode,
+  () => {
+    formPwVisible.value = false
+  },
+)
 
 /**
  * 详情对象的非空视图：卡片只在 detail 存在时渲染，
@@ -14,6 +25,14 @@ const entry = useEntryStore()
 const cur = computed<EntryDetail>(
   () => entry.detail ?? { path: '', title: '', username: '', url: '', notes: '' },
 )
+
+/** 展示用分组路径（path 末段是标题，其余是分组；空字符串即根组） */
+function groupOf(path: string): string {
+  return path.split('/').slice(0, -1).filter(Boolean).join(' / ') || '根组'
+}
+
+const groupLabel = computed(() => groupOf(cur.value.path))
+const formGroupLabel = computed(() => entry.form.group.split('/').filter(Boolean).join(' / ') || '根组')
 </script>
 
 <template>
@@ -25,68 +44,168 @@ const cur = computed<EntryDetail>(
 
   <!-- 查看 -->
   <div v-else-if="entry.mode === 'view' && entry.detail" class="card">
-    <h2>{{ cur.title }}</h2>
-    <dl>
-      <dt>用户名</dt>
-      <dd>{{ cur.username || '—' }}</dd>
-      <dt>密码</dt>
-      <dd>
-        <code class="pw">{{ entry.showPassword ? entry.plainPassword : '••••••••' }}</code>
-        <button class="mini" :disabled="ui.action === 'reveal'" @click="entry.revealPassword">
-          <span v-if="ui.action === 'reveal'" class="spinner xs" />
-          <template v-if="ui.action === 'reveal'">解密中…</template>
-          <template v-else>{{ entry.showPassword ? '隐藏' : '显示' }}</template>
-        </button>
-        <button class="mini" :disabled="ui.action === 'copy'" @click="entry.copyPassword(entry.selected)">
-          <span v-if="ui.action === 'copy'" class="spinner xs" />
-          复制
-        </button>
-      </dd>
-      <dt>URL</dt>
-      <dd>{{ cur.url || '—' }}</dd>
-      <dt>备注</dt>
-      <dd class="notes">{{ cur.notes || '—' }}</dd>
+    <header class="entry-head">
+      <h2 :title="cur.title">{{ cur.title }}</h2>
+      <span class="entry-group" :title="cur.path">{{ groupLabel }}</span>
+    </header>
+
+    <dl class="kv">
+      <div class="kv-row">
+        <dt>用户名</dt>
+        <dd class="selectable">{{ cur.username || '—' }}</dd>
+      </div>
+      <div class="kv-row">
+        <dt>密码</dt>
+        <dd>
+          <div class="pw-row">
+            <code class="pw-code" :class="{ plain: entry.showPassword }">
+              {{ entry.showPassword ? entry.plainPassword : '••••••••••' }}
+            </code>
+            <button class="mini" :disabled="ui.action === 'reveal'" @click="entry.revealPassword">
+              <span v-if="ui.action === 'reveal'" class="spinner xs" />
+              <template v-if="ui.action === 'reveal'">解密中…</template>
+              <template v-else>{{ entry.showPassword ? '隐藏' : '显示' }}</template>
+            </button>
+            <button class="mini" :disabled="ui.action === 'copy'" @click="entry.copyPassword(entry.selected)">
+              <span v-if="ui.action === 'copy'" class="spinner xs" />
+              复制
+            </button>
+          </div>
+        </dd>
+      </div>
+      <div class="kv-row">
+        <dt>URL</dt>
+        <dd class="selectable">{{ cur.url || '—' }}</dd>
+      </div>
+      <div class="kv-row tall">
+        <dt>备注</dt>
+        <dd class="notes selectable">{{ cur.notes || '—' }}</dd>
+      </div>
     </dl>
-    <div class="row wrap">
+
+    <div class="card-actions">
       <button :disabled="ui.busy" @click="entry.startEdit">编辑</button>
       <button :disabled="ui.busy" @click="entry.openMove(cur)">移动到…</button>
+      <span class="spacer" />
       <button v-if="!entry.confirmDelete" class="danger" :disabled="ui.busy" @click="entry.confirmDelete = true">
         删除
       </button>
-      <template v-else>
-        <span class="warn">确认彻底删除「{{ cur.title }}」？不可恢复。</span>
+    </div>
+
+    <!-- 删除确认与侧栏分组删除用同一套 .confirm 样式，位置一致才不至于误解 -->
+    <div v-if="entry.confirmDelete" class="confirm">
+      <span>确认彻底删除「{{ cur.title }}」？不可恢复。</span>
+      <div class="row">
         <button class="danger" :disabled="ui.busy" @click="entry.doDelete">
           <span v-if="ui.action === 'delete'" class="spinner sm" />
           {{ ui.action === 'delete' ? '删除中…' : '确认删除' }}
         </button>
         <button :disabled="ui.busy" @click="entry.confirmDelete = false">取消</button>
-      </template>
+      </div>
     </div>
   </div>
 
-  <!-- 新建 / 编辑 -->
-  <form v-else class="card" @submit.prevent="entry.saveEntry">
-    <h2>{{ entry.mode === 'new' ? '新建条目' : '编辑条目' }}</h2>
-    <label>分组（留空为根组）</label>
-    <input v-model="entry.form.group" :disabled="ui.busy || entry.mode === 'edit'" placeholder="如 Work / 邮箱" />
-    <label>标题</label>
-    <input v-model="entry.form.title" :disabled="ui.busy" placeholder="如 GitHub" />
-    <label>用户名</label>
-    <input v-model="entry.form.username" :disabled="ui.busy" autocomplete="off" />
-    <label>{{ entry.mode === 'edit' ? '新密码（留空表示不改）' : '密码' }}</label>
-    <input v-model="entry.form.password" type="password" :disabled="ui.busy" autocomplete="off" />
-    <label>URL</label>
-    <input v-model="entry.form.url" :disabled="ui.busy" autocomplete="off" />
-    <label>备注</label>
-    <textarea v-model="entry.form.notes" :disabled="ui.busy" rows="3" />
+  <!-- 新建 / 编辑：字段单一列、控件同高，标签在上、说明在右 -->
+  <form v-else class="card entry-form" @submit.prevent="entry.saveEntry">
+    <header class="entry-head">
+      <h2>{{ entry.mode === 'new' ? '新建条目' : '编辑条目' }}</h2>
+      <span v-if="entry.mode === 'edit'" class="entry-group">{{ formGroupLabel }}</span>
+    </header>
+
+    <div v-if="entry.mode === 'new'" class="form-field">
+      <label for="ef-group">分组</label>
+      <input
+        id="ef-group"
+        v-model="entry.form.group"
+        :disabled="ui.busy"
+        placeholder="留空为根组；多级用 / 分隔，如 Work / 邮箱"
+      />
+    </div>
+
+    <div class="form-field">
+      <label for="ef-title">标题</label>
+      <input id="ef-title" v-model="entry.form.title" :disabled="ui.busy" placeholder="如 GitHub" />
+    </div>
+
+    <div class="form-field">
+      <label for="ef-username">用户名</label>
+      <input
+        id="ef-username"
+        v-model="entry.form.username"
+        :disabled="ui.busy"
+        autocomplete="off"
+        placeholder="登录账号 / 邮箱"
+      />
+    </div>
+
+    <div class="form-field">
+      <label for="ef-password">
+        密码
+        <span v-if="entry.mode === 'edit'" class="label-hint">留空表示不改</span>
+      </label>
+      <div class="pw-field">
+        <input
+          id="ef-password"
+          v-model="entry.form.password"
+          :type="formPwVisible ? 'text' : 'password'"
+          :disabled="ui.busy"
+          autocomplete="new-password"
+        />
+        <button
+          class="pw-field-btn"
+          type="button"
+          :disabled="ui.busy"
+          :title="formPwVisible ? '隐藏密码' : '显示密码'"
+          :aria-label="formPwVisible ? '隐藏密码' : '显示密码'"
+          @click="formPwVisible = !formPwVisible"
+        >
+          <svg
+            v-if="!formPwVisible"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6Z" />
+            <circle cx="12" cy="12" r="2.6" />
+          </svg>
+          <svg
+            v-else
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <path d="M3 3l18 18" />
+            <path d="M10.6 6.2A9.9 9.9 0 0 1 12 6c6.4 0 10 6 10 6a17 17 0 0 1-3.1 3.5M6.3 6.5C3.7 8.3 2 12 2 12s3.6 6 10 6a9.7 9.7 0 0 0 3.4-.6" />
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="form-field">
+      <label for="ef-url">URL</label>
+      <input id="ef-url" v-model="entry.form.url" :disabled="ui.busy" autocomplete="off" placeholder="https://…" />
+    </div>
+
+    <div class="form-field">
+      <label for="ef-notes">备注</label>
+      <textarea id="ef-notes" v-model="entry.form.notes" :disabled="ui.busy" rows="4" />
+    </div>
+
     <p v-if="ui.error" class="err">{{ ui.error }}</p>
-    <div class="row wrap">
+
+    <div class="card-actions">
       <button class="primary" type="submit" :disabled="ui.busy || !entry.form.title">
         <span v-if="ui.action === 'save'" class="spinner sm" />
         {{ ui.action === 'save' ? '保存中…' : '保存' }}
       </button>
       <button type="button" :disabled="ui.busy" @click="entry.resetView">取消</button>
+      <span class="hint">写入前自动备份 · 分组不存在时自动创建</span>
     </div>
-    <p class="hint">写入前会自动备份到 userData/backups；分组不存在时会自动创建。</p>
   </form>
 </template>
