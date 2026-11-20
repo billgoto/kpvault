@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { PASSWORD_DEFAULT_LENGTH, PASSWORD_MAX, PASSWORD_MIN, generatePassword } from '../../../shared/password'
 import { useEntryStore } from '../stores/entry'
 import { useUiStore } from '../stores/ui'
 import type { EntryDetail } from '../../../shared/types'
@@ -10,11 +11,30 @@ const entry = useEntryStore()
 /** 编辑态下"看见自己刚敲的密码"——纯展示开关，不参与保存逻辑 */
 const formPwVisible = ref(false)
 
+/** 生成器的参数：展开面板后才显示，只在本次运行内记住（不落配置，避免多一个需要维护的偏好项） */
+const genOpen = ref(false)
+const genLength = ref(PASSWORD_DEFAULT_LENGTH)
+const genSymbols = ref(true)
+
+/**
+ * 生成并填入密码。
+ * 顺手把字段切成明文：生成出来的东西看不见，用户无法判断"刚才点没点上"，
+ * 也没法先确认再存。看错了随时可以点眼睛切回圆点。
+ */
+function fillGenerated(): void {
+  const len = Math.min(PASSWORD_MAX, Math.max(PASSWORD_MIN, Math.floor(Number(genLength.value) || PASSWORD_DEFAULT_LENGTH)))
+  genLength.value = len
+  entry.form.password = generatePassword({ length: len, symbols: genSymbols.value })
+  formPwVisible.value = true
+  genOpen.value = true
+}
+
 // 换条目 / 退出编辑后复位，否则下一条进来密码框还是明文的
 watch(
   () => entry.mode,
   () => {
     formPwVisible.value = false
+    genOpen.value = false
   },
 )
 
@@ -142,6 +162,15 @@ const formGroupLabel = computed(() => entry.form.group.split('/').filter(Boolean
       <label for="ef-password">
         密码
         <span v-if="entry.mode === 'edit'" class="label-hint">留空表示不改</span>
+        <button
+          class="mini gen-btn"
+          type="button"
+          :disabled="ui.busy"
+          title="生成一个随机密码并填入，长度与是否含符号可调整"
+          @click="fillGenerated"
+        >
+          生成
+        </button>
       </label>
       <div class="pw-field">
         <input
@@ -184,6 +213,21 @@ const formGroupLabel = computed(() => entry.form.group.split('/').filter(Boolean
             <path d="M10.6 6.2A9.9 9.9 0 0 1 12 6c6.4 0 10 6 10 6a17 17 0 0 1-3.1 3.5M6.3 6.5C3.7 8.3 2 12 2 12s3.6 6 10 6a9.7 9.7 0 0 0 3.4-.6" />
           </svg>
         </button>
+      </div>
+
+      <!-- 生成器参数：点过「生成」才展开，改完点「再生成」才覆盖（不自动重新生成，免得冲掉手改） -->
+      <div v-if="genOpen" class="pw-gen">
+        <label class="pw-gen-item">
+          长度
+          <input v-model.number="genLength" class="pw-num" type="number" :min="PASSWORD_MIN" :max="PASSWORD_MAX" />
+        </label>
+        <label class="pw-gen-item">
+          <input v-model="genSymbols" type="checkbox" />
+          含符号
+        </label>
+        <span class="spacer" />
+        <button class="mini" type="button" :disabled="ui.busy" @click="fillGenerated">再生成</button>
+        <button class="mini ghost" type="button" @click="genOpen = false">收起</button>
       </div>
     </div>
 

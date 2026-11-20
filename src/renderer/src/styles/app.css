@@ -1489,6 +1489,65 @@ dd {
   height: 16px;
 }
 
+/* 「生成」入口挂在标签行右侧：不占字段高度，也不和眼睛按钮挤在输入框里 */
+.form-field > label .gen-btn {
+  margin: 0 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 9px;
+  font-size: 11px;
+  border-radius: 5px;
+}
+
+/* 生成器参数条：贴在密码框下方，改完点「再生成」才生效 */
+.pw-gen {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.pw-gen-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* 参数条里的控件要压过 .form-field input 的 36px 全宽规则 */
+.form-field .pw-num {
+  width: 64px;
+  height: 26px;
+  padding: 0 6px;
+  font-size: 12px;
+  text-align: center;
+}
+
+.form-field .pw-gen input[type='checkbox'] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.pw-gen .mini {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  margin: 0;
+  padding: 0 10px;
+  font-size: 11px;
+}
+
 .notes {
   white-space: pre-wrap;
 }

@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { generatePassword as makePassword } from '../../shared/password'
 import type { EntrySummary } from '../../shared/types'
 
 /**
@@ -176,18 +177,13 @@ export function matchEntries(entries: EntrySummary[], pageUrl: string): EntrySum
   })
 }
 
-/** 生成密码（本地生成，不调 CLI） */
+/**
+ * 生成密码（本地生成，不调 CLI）。
+ * 实现共用 `shared/password.ts` —— 桌面端编辑表单的「生成」按钮用同一份，
+ * 字符集、长度夹取、易混淆字符排除不会分叉成两套。
+ */
 export function generatePassword(length = 20, symbols = true): string {
-  const lower = 'abcdefghijkmnopqrstuvwxyz'
-  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ'
-  const digits = '23456789'
-  const sym = '!@#$%^&*-_=+'
-  const alphabet = lower + upper + digits + (symbols ? sym : '')
-  const bytes = new Uint8Array(length)
-  crypto.getRandomValues(bytes)
-  let out = ''
-  for (let i = 0; i < length; i += 1) out += alphabet[bytes[i] % alphabet.length]
-  return out
+  return makePassword({ length, symbols })
 }
 
 export function makeToken(): string {
