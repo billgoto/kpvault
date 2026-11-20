@@ -952,6 +952,12 @@ button.mini {
   accent-color: var(--accent);
 }
 
+/* 控件列里的裸按钮（如「修改主密码…」）不要被拉满宽度，也别继承 .mini 的行内边距 */
+.setting > button {
+  justify-self: start;
+  margin: 0;
+}
+
 /* 说明文字与按钮组收在与表单相同的宽度内，不再横跨整屏 */
 .settings-group > .hint-line,
 .settings-group > .warn,
@@ -971,6 +977,21 @@ button.mini {
 .settings-group > .warn {
   font-size: 12px;
   line-height: 1.6;
+}
+
+/* 改主密码的内联表单：与设置页其它控件同宽，收起时不占位置 */
+.pw-change {
+  width: 100%;
+  max-width: calc(var(--setting-label) + var(--setting-gap) + 420px);
+  padding: 14px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.pw-change > .row {
+  margin-top: 16px;
+  gap: 8px;
 }
 
 .token-row {

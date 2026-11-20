@@ -4,6 +4,14 @@ import { dirname, join } from 'node:path'
 export interface AppConfig {
   vaultPath: string | null
   keyFilePath: string | null
+  /**
+   * 最近一次改主密码的时间（ms，0 = 从没改过）。
+   *
+   * 只有一个用途：备份抽检时**跳过改密码之前生成的备份** —— 那些备份仍用旧密码加密，
+   * 拿当前会话密钥去 `ls` 必然失败，会把可读性抽检误报成「备份可能已损坏」。
+   * 是时间戳、不是凭据（D4 断言仍然成立）。
+   */
+  vaultPasswordChangedAt: number
   session: { idleTimeoutMs: number }
   cli: { path: string | null; expectedVersion: string; minVersion: string }
   update: { enabled: boolean; baseUrl: string; channel: string; checkIntervalMs: number }
@@ -59,6 +67,7 @@ const DEFAULT_UPDATE_BASE_URL = 'https://gitee.com/goobill/kpvault-releases/rele
 const DEFAULTS: AppConfig = {
   vaultPath: null,
   keyFilePath: null,
+  vaultPasswordChangedAt: 0,
   session: { idleTimeoutMs: 5 * 60 * 1000 },
   cli: { path: null, expectedVersion: '2.8.0', minVersion: '2.7.0' },
   // 检查更新默认开启：分发仓库已就绪（§14.1），启动 30s 起静默检查、之后每 24h 一次。

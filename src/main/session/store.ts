@@ -39,6 +39,21 @@ export class SessionStore {
     return this.secret
   }
 
+  /**
+   * 改主密码成功后替换会话密钥。
+   *
+   * 与 `set()` 的区别：**不广播锁定、不动 ticker**。库里内容没变、用户也没被踢出去，
+   * 只是加密它的人换了 —— 走 `set()` 会先 `lock('manual')` 把界面弹回解锁页。
+   * 旧 Buffer 必须零化：它已经解不开新库了，留着只是多一份明文。
+   */
+  replaceSecret(next: Buffer): boolean {
+    if (!this.secret) return false
+    this.secret.fill(0)
+    this.secret = next
+    this.touch()
+    return true
+  }
+
   getVaultPath(): string {
     return this.vaultPath
   }

@@ -92,6 +92,46 @@ export async function readPassword(cliPath: string, dbPath: string, secret: Buff
 }
 
 /**
+ * 改主密码：`db-edit -p`。
+ *
+ * 实测（A-19）：stdin 是**旧密码 → 新密码 → 新密码**三行。个别版本不二次确认，
+ * 所以失败后再退一套两行的序列 —— 多试一次的代价只是多一次解密，比"用户按手册输 3 行却卡死"好。
+ *
+ * 两个必须守住的点：
+ * 1. **每次尝试用全新的 Buffer**：runner 写完会零化自己那份，复用同一份会让第二次变成空密码；
+ * 2. 旧密码错时**不要**再试两行序列：错就是错，重试只会多一次 KDF 等待，还可能把频次限速喂满。
+ *    判定用与语言无关的退出码 + `INVALID_PASSWORD` 词表（`fail()` 会把它翻成用户能看懂的文案）。
+ */
+export async function changeMasterPassword(
+  cliPath: string,
+  dbPath: string,
+  oldPassword: string,
+  newPassword: string,
+): Promise<void> {
+  const attempts: string[][] = [
+    [oldPassword, newPassword, newPassword],
+    [oldPassword, newPassword],
+  ]
+
+  for (const lines of attempts) {
+    const r = await runCli(cliPath, ['db-edit', '-p', dbPath], {
+      stdin: lines.map((s) => Buffer.from(s, 'utf8')),
+      timeoutMs: 120_000, // 整库重加密：库大或 KDF 轮数高时明显慢于普通写操作
+    })
+    if (r.code === 0) return
+
+    const code = mapCliError({ code: r.code, stderr: r.stderr, timedOut: r.timedOut })
+    // 旧密码错 / 超时 / 文件不可读：换输入行数解决不了，直接抛
+    if (code === 'INVALID_PASSWORD' || code === 'CLI_TIMEOUT' || code === 'DB_CORRUPT' || code === 'VAULT_NOT_FOUND') {
+      fail(r)
+    }
+  }
+
+  // 两次都不成功，且都不是上面那几种可识别的错误：多半是这个版本的 CLI 不认识 db-edit
+  throw new VaultError('UNKNOWN_CLI_ERROR', '改主密码失败：该版本的 keepassxc-cli 可能不支持 db-edit')
+}
+
+/**
  * 逐级创建分组。
  *
  * 两条实测约束（A-1b）：
@@ -126,7 +166,6 @@ async function ensureGroup(
 
 /** 条目名长度上限：CSV 导入与浏览器保存共用（长标题会让侧栏与路径都难读） */
 export const TITLE_MAX = 60
-
 /** 标题清洗：去掉路径分隔符与控制字符（`/` 在 KeePass 里是层级分隔，必须换成空格） */
 export function sanitizeTitle(raw: string | undefined): string {
   const t = String(raw ?? '')

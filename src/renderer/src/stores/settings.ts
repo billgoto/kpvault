@@ -191,6 +191,25 @@ export const useSettingsStore = defineStore('settings', () => {
     ui.flash('令牌已更换，需要在扩展里重新配对')
   }
 
+  /**
+   * 改主密码。
+   * 成功后主进程已经把会话密钥换成新的，界面不需要重新解锁；条目列表由 `vault:entriesChanged`
+   * 推送刷新（runWrite 会推一次），所以这里只负责报结果。
+   */
+  async function changeMasterPassword(oldPassword: string, newPassword: string): Promise<{ ok: boolean; message?: string }> {
+    let result: { ok: boolean; message?: string } = { ok: false, message: '操作未完成' }
+    await ui.runAction('changePassword', '正在用新密码重新加密数据库（写前已备份）…', async () => {
+      const r = await window.api.vault.changeMasterPassword({ oldPassword, newPassword })
+      if (!r.ok) {
+        result = { ok: false, message: r.message ?? '改主密码失败' }
+        return
+      }
+      result = { ok: true }
+      ui.flash('主密码已更换，其它设备下次需输入新密码')
+    })
+    return result
+  }
+
   async function copyBrowserToken(): Promise<void> {
     const token = browser.value?.token
     if (!token) return
@@ -283,6 +302,7 @@ export const useSettingsStore = defineStore('settings', () => {
     onDavInterval,
     onBrowserToggle,
     regenBrowserToken,
+    changeMasterPassword,
     copyBrowserToken,
     copyBrowserPort,
     openExtensionFolder,

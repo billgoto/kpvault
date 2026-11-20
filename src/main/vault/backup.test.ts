@@ -138,6 +138,22 @@ describe('抽检调度（纯逻辑）', () => {
     expect(pickBackupToCheck([])).toBeNull()
   })
 
+  it('pickBackupToCheck：改主密码之后只抽新备份，旧密码时期的备份不进抽样池', () => {
+    const entries: BackupEntry[] = [
+      { id: 'auto-old', at: '2026-11-01T00:00:00Z', size: 10, reason: 'auto' },
+      { id: 'auto-new', at: '2026-11-20T00:00:00Z', size: 10, reason: 'auto' },
+    ]
+    const since = Date.parse('2026-11-10T00:00:00Z')
+
+    for (let i = 0; i < 20; i += 1) {
+      expect(pickBackupToCheck(entries, undefined, since)?.id).toBe('auto-new')
+    }
+    // 全都比改密码时间更早 → 没有可抽的（返回 null = 不报失败，等下次写库产生新备份）
+    expect(pickBackupToCheck([entries[0]], undefined, since)).toBeNull()
+    // sinceMs=0（从没改过密码）时行为不变
+    expect(pickBackupToCheck([entries[0]], undefined, 0)?.id).toBe('auto-old')
+  })
+
   it('pickBackupToCheck：优先 auto，且尽量避开上次检查过的', () => {
     const entries: BackupEntry[] = [
       { id: 'manual-1', at: '2026-11-01T00:00:00Z', size: 10, reason: 'manual' },

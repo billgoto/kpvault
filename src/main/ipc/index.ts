@@ -3,10 +3,10 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { basename, dirname, extname, join } from 'node:path'
 import { CH } from '../../shared/channels'
 import type {
-  AppSettings, BrowserBridgeState, CliStatus, CsvExportResult, CsvImportPreview, CsvImportResult, CreateRequest,
-  EntrySummary, GroupRequest, MoveRequest, NewEntry, EntryPatch, MergeReport, ProgressEvent, RenameGroupRequest,
-  SearchResult, SessionState, SettingsPatch, SyncState, UnlockResult, UpdateState, VaultTarget, WebDavPatch,
-  WebDavSettings,
+  AppSettings, BrowserBridgeState, ChangePasswordRequest, CliStatus, CsvExportResult, CsvImportPreview,
+  CsvImportResult, CreateRequest, EntrySummary, GroupRequest, MoveRequest, NewEntry, EntryPatch, MergeReport,
+  ProgressEvent, RenameGroupRequest, SearchResult, SessionState, SettingsPatch, SyncState, UnlockResult, UpdateState,
+  VaultTarget, WebDavPatch, WebDavSettings,
 } from '../../shared/types'
 import type { ConfigStore } from '../config/store'
 import { fixedVaultPath as resolveFixedVaultPath, resolveVaultSource, vaultKeepDir } from '../config/paths'
@@ -15,8 +15,8 @@ import { detectCli, findCliInDir, probeCli } from '../cli/locator'
 import { buildIndex, checkKdf, VaultError, type IndexResult } from '../vault'
 import { createDatabase } from '../vault/create'
 import {
-  addEntry, createGroup, editEntry, moveEntry, normalizeGroup, readPassword, removeEntry, removeGroup,
-  renameGroup, sanitizeTitle, searchEntries, showEntry, uniqueTitle,
+  addEntry, changeMasterPassword, createGroup, editEntry, moveEntry, normalizeGroup, readPassword, removeEntry,
+  removeGroup, renameGroup, sanitizeTitle, searchEntries, showEntry, uniqueTitle,
 } from '../vault/ops'
 import {
   buildPreview, decodeCsvBuffer, importRecords, MAX_IMPORT_BYTES, parseImportCsv, type CsvRecord,
@@ -224,11 +224,18 @@ export function registerIpc(ctx: IpcContext): void {
     try {
       await action()
     } catch (err) {
-      return { ok: false, code: 'UNKNOWN_CLI_ERROR', message: err instanceof Error ? err.message : '操作失败' }
+      // 保留领域错误码（如改主密码时旧密码错 = INVALID_PASSWORD）：一律压成 UNKNOWN 会让调用方
+      // 和日志都看不出"到底是凭据错还是 CLI 崩了"
+      const code = err instanceof VaultError ? err.code : 'UNKNOWN_CLI_ERROR'
+      return { ok: false, code, message: err instanceof Error ? err.message : '操作失败' }
     }
 
     try {
-      const idx = await applyIndex(cli.path, dbPath, secret)
+      // action 可以返回一个 Buffer 表示"写完之后密钥换了"（改主密码）：随后的重建索引要用新密钥，
+      // 否则 applyIndex 会拿旧密码去解密刚改过的库，报 DB_UNREADABLE_AFTER_WRITE。
+      const out = await action()
+      const secretAfter = Buffer.isBuffer(out) ? out : secret
+      const idx = await applyIndex(cli.path, dbPath, secretAfter)
       return { ok: true, entries: idx.entries }
     } catch {
       return { ok: false, code: 'DB_UNREADABLE_AFTER_WRITE', message: '写入后校验失败，请从备份恢复' }
@@ -510,6 +517,8 @@ export function registerIpc(ctx: IpcContext): void {
         backupDir: ctx.backupDir,
         stateFile: ctx.backupCheckFile,
         verify: (p) => verifyBackupFile(cli.path!, secret, p),
+        // 改过主密码就别再验旧密码时期生成的备份，否则误报「备份已损坏」
+        sinceMs: cfg.vaultPasswordChangedAt,
       }).catch(() => null)
       const checkState = readCheckState(ctx.backupCheckFile)
       const backupAlarm = checkState && !checkState.ok ? checkState : undefined
@@ -707,6 +716,49 @@ export function registerIpc(ctx: IpcContext): void {
       runWrite(secret, () =>
         renameGroup(cli.path!, dbPath, secret, req.fromGroup, req.toGroup, ctx.getEntries(), knownGroups(), push),
       ),
+    )
+    if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
+    return r
+  })
+
+  // ---------- 改主密码 ----------
+
+  /**
+   * 改主密码（A15）。
+   *
+   * 顺序不能变：**先**改库（旧密码 → 新密码）→ **立刻**换会话密钥 → 再用新密钥重建索引。
+   * 少第二步会怎样：库已经改好了，但 `applyIndex` 拿旧密码去解新库 → 报「写入后校验失败」，
+   * 用户以为失败、其实密码已经变了 —— 最难排查的一种状态。
+   *
+   * 走 `runWrite` 是为了复用三道闸：指纹校验（别覆盖别人刚写的内容）、写前备份
+   * （**旧密码仍然能打开这份备份**，这是改密码唯一的退路）、写后刷新 known 哈希并推送 WebDAV。
+   */
+  ipcMain.handle(CH.vaultChangeMasterPassword, async (_e, req: ChangePasswordRequest) => {
+    const cli = ctx.getCli()
+    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: ERROR_MESSAGE.CLI_NOT_FOUND }
+    const dbPath = ctx.config.get().vaultPath
+    if (!dbPath || !existsSync(dbPath)) {
+      return { ok: false, code: 'VAULT_NOT_FOUND', message: ERROR_MESSAGE.VAULT_NOT_FOUND }
+    }
+
+    const oldPassword = typeof req?.oldPassword === 'string' ? req.oldPassword : ''
+    const newPassword = typeof req?.newPassword === 'string' ? req.newPassword : ''
+    if (!oldPassword) return { ok: false, code: 'INVALID_ARGUMENT', message: '请填写当前主密码' }
+    if (newPassword.length < 8) return { ok: false, code: 'INVALID_ARGUMENT', message: '新主密码至少 8 位' }
+    if (newPassword === oldPassword) {
+      return { ok: false, code: 'INVALID_ARGUMENT', message: '新主密码与当前主密码相同' }
+    }
+
+    const r = await withSecret((secret) =>
+      runWrite(secret, async () => {
+        await changeMasterPassword(cli.path!, dbPath, oldPassword, newPassword)
+        // 不广播 locked：用户不该因为改了个密码被弹回解锁页。旧 Buffer 在 replaceSecret 里零化。
+        ctx.session.replaceSecret(Buffer.from(newPassword, 'utf8'))
+        // 记下换密码的时间：更早的自动备份用的是旧密码，抽检要把它们跳过（见 backup.ts pickBackupToCheck）
+        ctx.config.patch({ vaultPasswordChangedAt: Date.now() })
+        // 返回新密钥，让 runWrite 用它重建索引
+        return ctx.session.get() ?? undefined
+      }),
     )
     if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
     return r
@@ -1663,6 +1715,7 @@ export function registerIpc(ctx: IpcContext): void {
         backupDir: ctx.backupDir,
         stateFile: ctx.backupCheckFile,
         verify: (p) => verifyBackupFile(cli.path!, secret, p),
+        sinceMs: ctx.config.get().vaultPasswordChangedAt,
         force: true,
       })
       return { state }

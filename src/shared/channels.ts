@@ -36,6 +36,8 @@ export const CH = {
   vaultExportCsv: 'vault:exportCsv',
   /** 在文件管理器中定位最近一次导出的文件（路径由主进程记住，不接受渲染层传路径） */
   vaultExportOpenFolder: 'vault:openExportFolder',
+  /** 改主密码（db-edit -p）：成功后会话密钥同步换成新密码 */
+  vaultChangeMasterPassword: 'vault:changeMasterPassword',
 
   syncListBackups: 'sync:listBackups',
   syncBackupNow: 'sync:backupNow',

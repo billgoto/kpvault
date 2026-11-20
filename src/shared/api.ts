@@ -1,7 +1,7 @@
 import type {
-  AppSettings, BackupCheckState, BackupList, BrowserBridgeState, CliStatus, CsvExportResult, CsvImportPreview,
-  CsvImportResult, MergeReport, SettingsPatch, SyncState, UpdateState, CreateRequest, EntryDetail, EntryPatch,
-  EntrySummary, GroupRequest, LockedEvent, MoveRequest, NewEntry, ProgressEvent, RemoteSyncResult,
+  AppSettings, BackupCheckState, BackupList, BrowserBridgeState, ChangePasswordRequest, CliStatus, CsvExportResult,
+  CsvImportPreview, CsvImportResult, MergeReport, SettingsPatch, SyncState, UpdateState, CreateRequest, EntryDetail,
+  EntryPatch, EntrySummary, GroupRequest, LockedEvent, MoveRequest, NewEntry, ProgressEvent, RemoteSyncResult,
   RenameGroupRequest, SearchResult, SessionState, UnlockResult, VaultTarget, WebDavPatch, WebDavSettings,
   WriteResult,
 } from './types'
@@ -138,6 +138,11 @@ export interface VaultApi {
     exportCsv(): Promise<CsvExportResult>
     /** 在文件管理器中定位最近一次导出的文件 */
     openExportFolder(): Promise<{ ok: boolean }>
+    /**
+     * 改主密码（`db-edit -p`）。这是整库重加密：写前自动备份，成功后主进程把会话密钥换成新密码，
+     * 界面不会掉回解锁页；旧密码立即失效（其它设备需要重新输入）。
+     */
+    changeMasterPassword(req: ChangePasswordRequest): Promise<WriteResult>
     /** 订阅长任务进度；返回取消订阅函数 */
     onProgress(cb: (e: ProgressEvent) => void): () => void
     /** 订阅"索引已变"（浏览器保存、托盘操作等本窗口之外的写入） */

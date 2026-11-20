@@ -86,6 +86,16 @@ export interface NewEntry {
   notes: string
 }
 
+/**
+ * 改主密码。
+ * 旧密码要用户在表单里**重新输一次**，不拿会话里的密钥当代替 —— 改密码是不可逆操作，
+ * 多敲一遍能挡住"手滑点进来"和"有人趁你没锁屏"两类事故。
+ */
+export interface ChangePasswordRequest {
+  oldPassword: string
+  newPassword: string
+}
+
 export interface EntryPatch {
   title?: string
   username?: string

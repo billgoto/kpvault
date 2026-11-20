@@ -182,10 +182,13 @@ export function isCheckDue(
  * 优先 `auto`（数量最多、也是真正回滚时会用到的那类）；
  * 尽量避开上次检查过的那个，让抽样覆盖面更大。
  */
-export function pickBackupToCheck(entries: BackupEntry[], lastId?: string): BackupEntry | null {
-  if (entries.length === 0) return null
-  const autos = entries.filter((b) => b.reason === 'auto')
-  const pool = autos.length > 0 ? autos : entries
+export function pickBackupToCheck(entries: BackupEntry[], lastId?: string, sinceMs = 0): BackupEntry | null {
+  // 改主密码之前生成的备份仍用**旧密码**加密，拿当前会话密钥去验必然失败。
+  // 把它们排除出抽样池，否则每次解锁都会误报「备份可能已损坏」——那种红条只会教用户忽略告警。
+  const usable = sinceMs > 0 ? entries.filter((b) => Date.parse(b.at) >= sinceMs) : entries
+  if (usable.length === 0) return null
+  const autos = usable.filter((b) => b.reason === 'auto')
+  const pool = autos.length > 0 ? autos : usable
   const candidates = pool.length > 1 ? pool.filter((b) => b.id !== lastId) : pool
   const list = candidates.length > 0 ? candidates : pool
   return list[Math.floor(Math.random() * list.length)] ?? null
@@ -203,6 +206,11 @@ export async function checkOneBackup(opts: {
   verify: (path: string) => Promise<boolean>
   /** 忽略 7 天间隔（用户手动点「立即检查」时用） */
   force?: boolean
+  /**
+   * 只抽这个时间点之后生成的备份（ms）。传"上次改主密码的时间"：
+   * 更早的备份用旧密码加密，验不过不代表损坏。
+   */
+  sinceMs?: number
   now?: number
 }): Promise<BackupCheckState | null> {
   const now = opts.now ?? Date.now()
@@ -210,8 +218,8 @@ export async function checkOneBackup(opts: {
   if (!opts.force && !isCheckDue(last, now)) return null
 
   const entries = listBackups(opts.backupDir)
-  const target = pickBackupToCheck(entries, last?.backupId)
-  if (!target) return null // 一个备份都没有，不算失败
+  const target = pickBackupToCheck(entries, last?.backupId, opts.sinceMs ?? 0)
+  if (!target) return null // 没有备份，或改过密码后还没产生新备份 —— 都不算失败
 
   let ok = false
   let error: string | undefined

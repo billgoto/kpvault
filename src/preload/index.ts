@@ -2,10 +2,10 @@ import { contextBridge, ipcRenderer } from 'electron'
 import { CH } from '../shared/channels'
 import type { VaultApi } from '../shared/api'
 import type {
-  AppSettings, BackupCheckState, BackupList, BrowserBridgeState, CliStatus, CsvExportResult, CsvImportPreview,
-  CsvImportResult, MergeReport, SettingsPatch, SyncState, UpdateState, CreateRequest, EntryDetail, EntryPatch,
-  EntrySummary, GroupRequest, LockedEvent, MoveRequest, NewEntry, ProgressEvent, RenameGroupRequest, SearchResult,
-  SessionState, UnlockResult, VaultTarget, WebDavPatch, WebDavSettings, WriteResult,
+  AppSettings, BackupCheckState, BackupList, BrowserBridgeState, ChangePasswordRequest, CliStatus, CsvExportResult,
+  CsvImportPreview, CsvImportResult, MergeReport, SettingsPatch, SyncState, UpdateState, CreateRequest, EntryDetail,
+  EntryPatch, EntrySummary, GroupRequest, LockedEvent, MoveRequest, NewEntry, ProgressEvent, RenameGroupRequest,
+  SearchResult, SessionState, UnlockResult, VaultTarget, WebDavPatch, WebDavSettings, WriteResult,
 } from '../shared/types'
 
 /**
@@ -64,6 +64,7 @@ const api: VaultApi = {
     importCsvRun: (targetGroup: string): Promise<CsvImportResult> => call(CH.vaultImportRun, targetGroup),
     exportCsv: (): Promise<CsvExportResult> => call(CH.vaultExportCsv),
     openExportFolder: (): Promise<{ ok: boolean }> => call(CH.vaultExportOpenFolder),
+    changeMasterPassword: (req: ChangePasswordRequest): Promise<WriteResult> => call(CH.vaultChangeMasterPassword, req),
     onEntries: (cb: (entries: EntrySummary[]) => void): (() => void) => {
       const handler = (_ev: unknown, payload: EntrySummary[]): void => cb(payload)
       ipcRenderer.on(CH.pushEntries, handler)

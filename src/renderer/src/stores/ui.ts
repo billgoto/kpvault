@@ -30,6 +30,7 @@ export type ActionKey =
   | 'merge'
   | 'update'
   | 'davRestore'
+  | 'changePassword'
 
 /**
  * 全局界面反馈：耗时状态、错误行、toast、长任务进度。

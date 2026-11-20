@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { DAV_PROVIDERS, DEFAULT_DAV_URL } from '../../../shared/dav'
 import { useSettingsStore } from '../stores/settings'
+import { useUiStore } from '../stores/ui'
 
 const st = useSettingsStore()
+const ui = useUiStore()
 
 /** 下拉框当前值：配置里没填就显示默认的坚果云（启用时会一并补齐配置） */
 const davUrl = computed(() => st.dav?.url || DEFAULT_DAV_URL)
@@ -13,6 +15,58 @@ const customDavUrl = computed(() => {
   const url = st.dav?.url ?? ''
   return url && !DAV_PROVIDERS.some((p) => p.url === url) ? url : ''
 })
+
+// ---- 改主密码 ----
+// 三段密码只活在这个组件里，提交后立刻清空；不放进 Pinia（store 里有快照，没必要多留一份明文）
+const pwOpen = ref(false)
+const pwOld = ref('')
+const pwNew = ref('')
+const pwNew2 = ref('')
+const pwError = ref('')
+
+function resetPwForm(): void {
+  pwOld.value = ''
+  pwNew.value = ''
+  pwNew2.value = ''
+  pwError.value = ''
+}
+
+function togglePwForm(): void {
+  pwOpen.value = !pwOpen.value
+  resetPwForm()
+}
+
+/**
+ * 只拦"肯定不对"的：三段非空、新密码够长。
+ * 两次不一致**不在这里拦** —— 否则按钮变灰、下面那行提示永远出不来，用户不知道该怎么改。
+ */
+const pwCanSubmit = computed(
+  () => !ui.busy && pwOld.value.length > 0 && pwNew.value.length >= 8 && pwNew2.value.length > 0,
+)
+
+async function submitPw(): Promise<void> {
+  pwError.value = ''
+  if (pwNew.value.length < 8) {
+    pwError.value = '新主密码至少 8 位'
+    return
+  }
+  if (pwNew.value !== pwNew2.value) {
+    pwError.value = '两次输入的新密码不一致'
+    return
+  }
+  if (pwNew.value === pwOld.value) {
+    pwError.value = '新主密码与当前主密码相同'
+    return
+  }
+
+  const r = await st.changeMasterPassword(pwOld.value, pwNew.value)
+  if (!r.ok) {
+    pwError.value = r.message ?? '改主密码失败'
+    return
+  }
+  pwOpen.value = false
+  resetPwForm()
+}
 </script>
 
 <template>
@@ -40,6 +94,55 @@ const customDavUrl = computed(() => {
           <option value="quit">直接退出</option>
         </select>
       </label>
+    </section>
+
+    <section class="settings-group">
+      <h3>主密码</h3>
+      <div class="setting">
+        <span>更换主密码</span>
+        <button class="mini" :disabled="ui.busy" @click="togglePwForm">
+          {{ pwOpen ? '取消' : '修改…' }}
+        </button>
+      </div>
+      <p class="hint-line">
+        改密码是整库重加密：写前自动备份（旧密码仍能打开这份备份），成功后当前会话直接切到新密码，不会退回解锁页。
+      </p>
+
+      <div v-if="pwOpen" class="pw-change">
+        <div class="form-field">
+          <label for="cp-old">当前主密码</label>
+          <input id="cp-old" v-model="pwOld" type="password" autocomplete="current-password" :disabled="ui.busy" />
+        </div>
+        <div class="form-field">
+          <label for="cp-new">新主密码<span class="label-hint">至少 8 位</span></label>
+          <input id="cp-new" v-model="pwNew" type="password" autocomplete="new-password" :disabled="ui.busy" />
+        </div>
+        <div class="form-field">
+          <label for="cp-new2">再输一次新密码</label>
+          <input
+            id="cp-new2"
+            v-model="pwNew2"
+            type="password"
+            autocomplete="new-password"
+            :disabled="ui.busy"
+            @keyup.enter="submitPw"
+          />
+        </div>
+
+        <p v-if="pwError" class="err">{{ pwError }}</p>
+
+        <div class="row">
+          <button class="primary" :disabled="!pwCanSubmit" @click="submitPw">
+            <span v-if="ui.action === 'changePassword'" class="spinner sm" />
+            {{ ui.action === 'changePassword' ? '重新加密中…' : '改密码' }}
+          </button>
+          <button :disabled="ui.busy" @click="togglePwForm">取消</button>
+        </div>
+
+        <p class="hint-line">
+          改完后其它设备上的旧密码立即失效，在那些设备上输入新密码即可（库内容不变）。主密码依旧不保存在任何地方，忘了就打不开。
+        </p>
+      </div>
     </section>
 
     <section class="settings-group">
