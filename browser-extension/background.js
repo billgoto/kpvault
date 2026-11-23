@@ -12,7 +12,12 @@
 
 importScripts('common.js')
 
-const DEFAULTS = { port: 47823, token: '' }
+/**
+ * `autoLaunch`（v0.3.5）：点条目发现应用没启动时，是否自动拉起。
+ * 默认开 —— 用户点条目的意图就是"现在就要密码"，让他再去点扩展图标找启动按钮是多余的。
+ * 关掉后只提示不拉起（有人不喜欢网页把本地应用唤起来）。
+ */
+const DEFAULTS = { port: 47823, token: '', autoLaunch: true }
 const CACHE_KEY = 'cache'
 /** 登录跳转前暂存的那一份（只存一条，60 秒过期）。session 存储在内存里，不落盘 */
 const PENDING_KEY = 'pendingSave'
@@ -35,6 +40,8 @@ async function getConfig() {
   return {
     port: Number(stored.port) || DEFAULTS.port,
     token: String(stored.token || ''),
+    // 只有显式存成 false 才算关；老版本没这个键时默认开
+    autoLaunch: stored.autoLaunch !== false,
   }
 }
 
@@ -114,7 +121,7 @@ async function recoverPort(currentPort) {
   return portScanInFlight
 }
 
-async function rpc(type, payload = {}) {
+async function rpcOnce(type, payload = {}) {
   const { port, token } = await getConfig()
   if (!token) {
     return { ok: false, code: 'NO_TOKEN', message: '还没有配对：请在扩展弹窗里粘贴 KPVault 设置页的令牌' }
@@ -143,6 +150,33 @@ async function rpc(type, payload = {}) {
   return r.body ?? { ok: false, code: 'BAD_RESPONSE', message: '本机应用返回了非 JSON 响应' }
 }
 
+/**
+ * 对外统一的 rpc。
+ *
+ * `NOT_FOUND` 多给几次机会（v0.3.6）：索引刚重建完的空窗期（解锁瞬间、外部变更后
+ * 重载索引）条目会短暂查不到。应用侧已经把「先建索引再标记解锁」的顺序修好了，
+ * 这里是第二道保险 —— 旧版应用（解锁标记早于索引）靠它也能被救回来。
+ * 3 次 × 600ms：大库建索引要一两秒，一次 700ms 不够。
+ * 仍然失败就把话说明白，让用户知道该点「刷新列表」，而不是盯着"条目不存在"发呆。
+ */
+async function rpc(type, payload = {}) {
+  const first = await rpcOnce(type, payload)
+  if (!first || first.ok || first.code !== 'NOT_FOUND') return first
+  if (type !== 'reveal' && type !== 'copy') return first
+
+  for (let i = 0; i < 3; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 600))
+    const again = await rpcOnce(type, payload)
+    if (again?.ok) return again
+    // 变成别的错误（比如应用被关掉）就没必要继续等同一个空窗
+    if (again && again.code !== 'NOT_FOUND') return again
+  }
+  return {
+    ...first,
+    message: '条目不存在（可能已被重命名或删除）：点扩展图标 →「刷新列表」同步后再试',
+  }
+}
+
 /* ---------------- 从扩展拉起应用（v1.43） ---------------- */
 
 /**
@@ -152,55 +186,198 @@ async function rpc(type, payload = {}) {
  *
  * 轮询放在 SW 而不在 popup：Chrome 弹「打开 KPVault？」确认框时 popup 会失焦关闭，
  * 但 SW 里这条消息通道还没断，轮询能跑完；用户下次打开 popup 会自然重新 sync。
- * 只负责启动，不自动续做填充。
+ *
+ * v0.3.5：返回值带上 `locked`，调用方据此决定"直接重试 reveal"还是"交给解锁流程"。
  */
 const LAUNCH_URL = 'kpvault://launch'
 const LAUNCH_POLL_MS = 600
-const LAUNCH_TIMEOUT_MS = 15_000
+/** 20 秒：Chrome 的确认框要人点，冷启动还要跑 CLI 探测，15 秒有时不够 */
+const LAUNCH_TIMEOUT_MS = 20_000
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
+/** 触发外部协议后 Chrome 常留下一个空白标签页，用完即收 */
+async function closeLaunchTab(tabId) {
+  if (tabId == null) return
+  try {
+    await chrome.tabs.remove(tabId)
+  } catch {
+    /* 已被 Chrome 关掉 */
+  }
+}
+
+/**
+ * 超时后判断"协议到底有没有被系统接管"：
+ * 仍停在 `kpvault:` → 多半是用户点了取消，或这台机器没注册协议（开发模式/绿色版）；
+ * 已经不在 → 协议确实被接管了，问题在桥那边（没启用/端口不一致）。
+ * 用它分流文案，比笼统一句"连不上"有用得多。
+ */
+async function tabStillOnProtocol(tabId) {
+  if (tabId == null) return false
+  try {
+    const t = await chrome.tabs.get(tabId)
+    return typeof t?.url === 'string' && t.url.startsWith('kpvault:')
+  } catch {
+    return false
+  }
+}
+
+/** 确认框 / 空白页用完即收，并把用户送回原来那个标签（否则焦点会落到相邻标签上） */
+async function finishLaunch(tabId, prevTabId) {
+  await closeLaunchTab(tabId)
+  if (prevTabId == null || prevTabId === tabId) return
+  try {
+    await chrome.tabs.update(prevTabId, { active: true })
+  } catch {
+    /* 原标签也可能被关掉了 */
+  }
+}
+
 async function launchApp() {
+  // 记住原标签：确认框必须让那个新标签在前台才看得见，用完得把用户送回来
+  let prevTabId = null
+  try {
+    const [cur] = await chrome.tabs.query({ active: true, currentWindow: true })
+    prevTabId = cur?.id ?? null
+  } catch {
+    /* 拿不到就退化成"系统自己决定焦点" */
+  }
+
   let tabId = null
   try {
-    // 后台标签页触发外部协议，active:false 不抢用户当前页面
+    // 先静默触发：已授权（勾过「始终允许」）时标签会立刻离开协议页，用户完全无感
     const tab = await chrome.tabs.create({ url: LAUNCH_URL, active: false })
     tabId = tab?.id ?? null
   } catch {
     return {
       ok: false,
       code: 'LAUNCH_BLOCKED',
-      message: '浏览器没能调用 kpvault:// 协议：请确认安装的是带协议注册的安装版（开发模式无效）。',
+      message: '浏览器没能调用 kpvault:// 协议：请确认安装的是带注册表的安装版（开发模式无效）。',
+    }
+  }
+
+  /**
+   * 关键一步（v0.3.9）：Chrome 的「要打开 KPVault 吗？」是**页面级模态**，
+   * 挂在发起导航的那个标签上。标签在后台时它根本不可见 —— 这正是"点了启动没反应、
+   * 只有切到新标签才看到提示"的原因。
+   *
+   * 判据：已授权时标签会立刻离开 `kpvault:`；仍停在那儿说明卡在确认框，把它顶到前台。
+   */
+  await sleep(700)
+  if (await tabStillOnProtocol(tabId)) {
+    try {
+      await chrome.tabs.update(tabId, { active: true })
+    } catch {
+      /* 标签已被关掉 */
     }
   }
 
   const deadline = Date.now() + LAUNCH_TIMEOUT_MS
-  let connected = false
+  let lastRecover = 0
   while (Date.now() < deadline) {
     await sleep(LAUNCH_POLL_MS)
     const hello = await rpc('hello')
     if (hello?.ok) {
-      connected = true
-      break
+      await finishLaunch(tabId, prevTabId)
+      const locked = Boolean(hello.locked)
+      return { ok: true, locked, message: locked ? 'KPVault 已启动，等待解锁' : 'KPVault 已启动' }
+    }
+    // 存量配置里的端口可能还停在漂移后的值（v1.45 前的老版本写进过 config）：
+    // 每 2 秒顺手探一次，命中即写回 storage，下一轮 rpc 就用新端口
+    if (Date.now() - lastRecover > 2000) {
+      lastRecover = Date.now()
+      const cfg = await getConfig()
+      await recoverPort(cfg.port).catch(() => null)
     }
   }
 
-  // 触发外部协议后 Chrome 常留下一个空白标签页，轮询结束再收掉
-  if (tabId != null) {
-    try {
-      await chrome.tabs.remove(tabId)
-    } catch {
-      /* 已被 Chrome 关掉 */
+  const stuck = await tabStillOnProtocol(tabId)
+  await finishLaunch(tabId, prevTabId)
+
+  if (stuck) {
+    return {
+      ok: false,
+      code: 'LAUNCH_DECLINED',
+      message:
+        '没能启动：那个「打开 KPVault？」确认框还没点。点「打开」即可（勾上「始终允许」以后不再问）；' +
+        '若根本看不到确认框，说明当前不是安装版（开发模式、绿色版没有注册 kpvault:// 协议）。',
     }
   }
-
-  if (connected) return { ok: true, message: 'KPVault 已启动' }
   return {
     ok: false,
     code: 'LAUNCH_TIMEOUT',
     message:
-      '已请求启动，但 15 秒内仍连不上。请在 Chrome 的确认框里点「打开」；若应用已启动，' +
-      '检查「设置 → 浏览器填充」里本地桥是否启用、端口是否与扩展一致（默认 47823；端口不一致时扩展会自动探测修正）。',
+      '已请求启动，但 20 秒内连不上。应用可能还在启动，请稍后重试；' +
+      '若应用已在运行，检查「设置 → 浏览器填充」里本地桥是否启用、端口是否与扩展一致（默认 47823）。',
+  }
+}
+
+/**
+ * 保证桥可用（v0.3.5）。点条目发现 OFFLINE 时先走这里，再决定继续填充还是先解锁。
+ *
+ * **只对 OFFLINE 拉起应用**：`NO_TOKEN`（没配对）、`BAD_RESPONSE`（47823 被别的
+ * 程序占）、桥返回的业务错误都不该开新进程 —— 否则"桥被关掉"的用户每次点条目
+ * 都会被硬弹一个应用窗口。
+ *
+ * `manual:true` 是弹窗里的「启动 KPVault」按钮，无视 autoLaunch 开关。
+ */
+let bringUpInFlight = null
+
+async function ensureBridge({ manual = false } = {}) {
+  const { token, autoLaunch } = await getConfig()
+  if (!token) {
+    return { ok: false, code: 'NO_TOKEN', message: '还没有配对：请在扩展弹窗里粘贴 KPVault 设置页的令牌' }
+  }
+
+  const hello = await rpc('hello')
+  if (hello?.ok) return { ok: true, locked: Boolean(hello.locked) }
+  if (hello?.code !== 'OFFLINE') {
+    return hello || { ok: false, code: 'BAD_RESPONSE', message: '本机应用返回了非 JSON 响应' }
+  }
+  if (!autoLaunch && !manual) {
+    return {
+      ok: false,
+      code: 'OFFLINE',
+      message:
+        '连不上本机应用（应用没运行），且「连不上时自动启动」已关闭。' +
+        '请手动打开 KPVault，或在扩展弹窗里点「启动 KPVault」。',
+    }
+  }
+
+  // 去重：连点条目 / 浮层重试只应拉起一次
+  if (bringUpInFlight) return bringUpInFlight
+  bringUpInFlight = (async () => {
+    try {
+      return await launchApp()
+    } finally {
+      bringUpInFlight = null
+    }
+  })()
+  return bringUpInFlight
+}
+
+/**
+ * 等用户在主窗口输完主密码（v0.3.5 方案 B）。
+ *
+ * 拉起后应用窗口会自己显示、密码框 autofocus，所以**扩展不再另开解锁小窗** ——
+ * 两处都要密码只会互相打架。这里只是安静地等，解锁后调用方接着把填充/复制/保存做完。
+ *
+ * 90 秒：够用户切窗口、输密码、看两眼库；超时不算错误，只是让调用方给一句"重新点一次"。
+ */
+const UNLOCK_WAIT_MS = 90_000
+
+async function waitForUnlock(timeoutMs = UNLOCK_WAIT_MS) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    await sleep(500)
+    const hello = await rpc('hello')
+    if (hello?.ok && !hello.locked) return { ok: true, locked: false }
+  }
+  return {
+    ok: false,
+    code: 'UNLOCK_TIMEOUT',
+    message:
+      'KPVault 已启动，但 90 秒内没有解锁。请到 KPVault 窗口输入主密码，然后重新点一次账号。',
   }
 }
 
@@ -249,17 +426,39 @@ async function syncIndex(force = false) {
   const idx = await rpc('index')
   if (!idx?.ok) return { ...idx, ok: false, locked: false }
 
+  const list = Array.isArray(idx.entries) ? idx.entries : []
+
+  /**
+   * 空索引不覆盖非空缓存（v0.3.7）。
+   *
+   * 实测踩过：解锁瞬间主进程可能给出一份空索引（`session` 已标记解锁、条目列表还没建好），
+   * 扩展照着写就把用户整份缓存一次清光 —— 症状是「插件里一条也没有了」，而且不会自己回来。
+   * 只有用户主动点「刷新列表」（`force`）才允许用空数组覆盖 —— 那才是"我真把条目删光了"的
+   * 唯一可靠表达。
+   */
+  if (list.length === 0 && current && current.entries.length > 0 && !force) {
+    return { ok: true, cached: true, stale: true, locked: false, count: current.entries.length }
+  }
+
   const cache = {
     indexVersion: idx.indexVersion,
     vaultHash: idx.vaultHash,
     syncedAt: Date.now(),
-    entries: Array.isArray(idx.entries) ? idx.entries : [],
+    entries: list,
     groups: Array.isArray(idx.groups) ? idx.groups : [],
+    // 回收站里被主进程剔掉的条目数：只用来区分"库真的空"和"条目都在回收站"
+    buriedCount: Number(idx.buriedCount) || 0,
   }
   await chrome.storage.local.set({ [CACHE_KEY]: cache })
   setMemo(cache)
   await prunePrefs(cache)
-  return { ok: true, cached: false, locked: false, count: cache.entries.length }
+  return {
+    ok: true,
+    cached: false,
+    locked: false,
+    count: cache.entries.length,
+    buriedCount: cache.buriedCount,
+  }
 }
 
 /**
@@ -533,9 +732,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse(r)
           return
         }
-        /** 应用未启动时拉起它：只启动，不自动续做填充（v1.43） */
+        /** 应用未启动时拉起它，并等桥真正可用（v0.3.5）：返回 { ok, locked } */
+        case 'ensureBridge': {
+          sendResponse(await ensureBridge())
+          return
+        }
+        /** 已拉起但仍锁定：等用户在应用窗口输完主密码，解锁后调用方续做 */
+        case 'waitUnlock': {
+          sendResponse(await waitForUnlock())
+          return
+        }
+        /** 弹窗里的手动「启动 KPVault」按钮：无视 autoLaunch 开关 */
         case 'launch': {
-          const r = await launchApp()
+          const r = await ensureBridge({ manual: true })
           // 外部协议确认框会让 popup 失焦关闭，此时回执通道已断；
           // 轮询本身在 SW 里已经跑完，结果不必回传。
           try {
@@ -553,7 +762,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         /** 让 background 在某个 tab 里弹一条提示（解锁窗口用完即关，自己注入不了） */
         case 'toast': {
           const p = msg.payload || {}
-          await toastInPage(Number(p.tabId) || 0, String(p.text || ''), Boolean(p.err))
+          // 页面侧（content.js）发来的不带 tabId，用 sender 的 tab 补上
+          const tabId = Number(p.tabId) || (sender && sender.tab && sender.tab.id) || 0
+          await toastInPage(tabId, String(p.text || ''), Boolean(p.err))
           sendResponse({ ok: true })
           return
         }

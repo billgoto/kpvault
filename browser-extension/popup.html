@@ -202,6 +202,22 @@
         color: #8b93a7;
         font-size: 12px;
       }
+      /* 自动启动开关：checkbox 要顶掉上面 input 的 width:100% */
+      .check {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-top: 8px;
+        color: #8b93a7;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      .check input {
+        width: auto;
+        margin: 0;
+        padding: 0;
+        accent-color: #4f8cff;
+      }
     </style>
   </head>
   <body>
@@ -213,14 +229,15 @@
     <div id="status" class="muted">正在连接…</div>
     <div id="error" class="err"></div>
 
-    <!-- 应用未启动（OFFLINE）：只负责拉起，不自动续做填充（v1.43） -->
+    <!-- 应用未启动（OFFLINE）：拉起 + 解锁后自动填充（v0.3.5） -->
     <div id="launchBox" class="hidden">
       <div class="row">
         <button class="primary" id="launch">启动 KPVault</button>
       </div>
       <p class="muted" style="margin: 6px 0 0">
-        浏览器会弹「打开 KPVault？」确认框，请点「打开」。仅启动应用、不会自动填充；
-        需安装版（开发模式未注册协议）。
+        浏览器会弹「打开 KPVault？」确认框，请点「打开」（勾上「始终允许」以后不再问）。
+        首次会短暂切换到一个确认标签页，确认完自动关闭并切回当前页面。
+        启动后可直接在这里输主密码解锁；需安装版（开发模式未注册协议）。
       </p>
     </div>
 
@@ -261,6 +278,11 @@
         <button id="savePage" title="读取当前页面表单里的账号密码并保存">保存此页登录</button>
       </div>
       <p class="muted" id="cacheMeta" style="margin: 6px 0 0"></p>
+
+      <label class="check" title="点条目时如果应用没运行，自动把它启动起来（关掉就只提示，不拉起）">
+        <input type="checkbox" id="autoLaunch" />
+        <span>连不上时自动启动 KPVault</span>
+      </label>
     </div>
 
     <script src="common.js"></script>

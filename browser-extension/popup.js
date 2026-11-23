@@ -35,7 +35,39 @@ function getConfig() {
   return chrome.storage.local.get(DEFAULTS).then((s) => ({
     port: Number(s.port) || DEFAULTS.port,
     token: String(s.token || ''),
+    autoLaunch: s.autoLaunch !== false,
   }))
+}
+
+/**
+ * 应用没启动时的统一处理（v0.3.5）：拉起 → 需要的话弹解锁视图。
+ *
+ * 调用方约定：先把"这次要做的事"记进 pendingXxx，再调这里 ——
+ * 锁定分支下 `handleUnlock()` 解锁成功后会自己续做，调用方 return 即可。
+ * 返回 `{ ok, locked }`；`locked:false` 表示桥已可用且已解锁，调用方可以重试原请求。
+ */
+async function bringUp(hint, { manual = false } = {}) {
+  showError('')
+  setStatus('KPVault 没在运行，正在启动…（若浏览器弹出确认框，请点「打开」）')
+  // manual：弹窗里的「启动 KPVault」按钮，无视 autoLaunch 开关
+  let r = null
+  try {
+    r = await rpc(manual ? 'launch' : 'ensureBridge')
+  } catch {
+    // Chrome 弹外部协议确认框时 popup 会失焦关闭，回执发不出去是常态 ——
+    // SW 里的拉起与轮询仍在跑，用户重新打开弹窗即可。
+    return { ok: false, code: 'POPUP_CLOSED' }
+  }
+  if (!r?.ok) {
+    setStatus('未能启动 KPVault', 'err')
+    showError(r?.message || '')
+    return { ok: false }
+  }
+  if (r.locked) {
+    view.locked = true
+    showUnlockView(true, { hint: hint || '', allowCancel: Boolean(store.cache) })
+  }
+  return { ok: true, locked: Boolean(r.locked) }
 }
 
 function rpc(type, payload = {}) {
@@ -135,21 +167,38 @@ async function loadStore() {
 
 /* ---------------- 列表 ---------------- */
 
+/**
+ * 缓存为空时到底该说什么。
+ *
+ * 「库里没有条目」和「条目都在回收站里」必须分开说（v0.3.8）：后者是主进程建索引时
+ * 主动剔掉的，用户在应用和扩展里都只能看到空白，很容易以为数据丢了 —— 实测就这么
+ * 排查了一整轮。
+ */
+function emptyCacheHint() {
+  const buried = (store.cache && store.cache.buriedCount) || 0
+  if (buried > 0) {
+    return `库里有 ${buried} 条在「回收站」里，KPVault 与扩展都不显示回收站条目。在 KeePassXC 里把它们移出回收站即可`
+  }
+  return '缓存是空的。如果库里还有条目：打开 KPVault 解锁，再点下方「刷新列表」。'
+}
+
 function textForEmpty() {
   if (view.query.trim()) return '没有匹配的条目'
   if (view.tab === 'matched') {
     if (!view.host) return '当前页面不是普通网页'
     const all = (store.cache && store.cache.entries) || []
     const withHost = all.filter((e) => e.h).length
+    // 缓存一条都没有：别拿"这个站点没有匹配"糊弄人，那会让人以为匹配坏了
+    if (all.length === 0) return emptyCacheHint()
     // 全库都没网址 → 不是"这个站点没有"，是数据缺 URL，得说清楚
-    if (all.length > 0 && withHost === 0) {
+    if (withHost === 0) {
       return '库里的条目都没有填「网址」，所以无法按域名匹配。在 KeePassXC 里给条目补上 URL 即可'
     }
     return '这个站点没有匹配的条目'
   }
   if (view.tab === 'fav') return '还没有收藏（点条目左侧的 ★）'
   if (view.tab === 'recent') return '还没有使用记录'
-  return '库里没有条目'
+  return emptyCacheHint()
 }
 
 function currentEntries() {
@@ -267,7 +316,7 @@ function render() {
   box.textContent = ''
 
   if (!store.cache) {
-    box.appendChild(emptyBox('还没有缓存。解锁 KPVault 后点「刷新缓存」。'))
+    box.appendChild(emptyBox('还没有缓存：打开 KPVault 解锁后，点下方「刷新列表」同步。'))
     renderMeta()
     return
   }
@@ -312,7 +361,7 @@ function pageLabel(url) {
   }
 }
 
-async function fillEntry(e) {
+async function fillEntry(e, opts = {}) {
   showError('')
 
   // 重新取一次当前 tab：init 时的快照可能已经过期；而且 popup 首帧时
@@ -371,6 +420,22 @@ async function fillEntry(e) {
       })
       return
     }
+    if (r?.code === 'OFFLINE') {
+      if (opts.retried) {
+        showError(r.message || '连不上本机应用')
+        return
+      }
+      pendingEntry = e
+      const b = await bringUp(`解锁后自动填入「${e.t || '该账号'}」`)
+      if (!b.ok) {
+        pendingEntry = null
+        return
+      }
+      // 锁定：等用户在解锁视图输完密码，handleUnlock 会续填
+      if (b.locked) return
+      pendingEntry = null
+      return fillEntry(e, { retried: true })
+    }
     showError(r?.message || '获取密码失败')
     return
   }
@@ -401,7 +466,7 @@ async function fillEntry(e) {
  * 能读 popup 的 DevTools）都看不到密码；"25 秒后自动清除"也是主进程做的，
  * 与桌面端「复制密码」完全同一套行为。
  */
-async function copyField(e, field, btn = null) {
+async function copyField(e, field, btn = null, opts = {}) {
   showError('')
   const r = await rpc('copy', { path: e.p, field, url: view.url })
 
@@ -429,6 +494,22 @@ async function copyField(e, field, btn = null) {
       allowCancel: Boolean(store.cache),
     })
     return
+  }
+
+  if (r?.code === 'OFFLINE') {
+    if (opts.retried) {
+      showError(r.message || '连不上本机应用')
+      return
+    }
+    pendingCopy = { e, field }
+    const b = await bringUp(`解锁后自动复制${field === 'password' ? '密码' : '账号'}`)
+    if (!b.ok) {
+      pendingCopy = null
+      return
+    }
+    if (b.locked) return
+    pendingCopy = null
+    return copyField(e, field, btn, { retried: true })
   }
 
   if (r?.code === 'EMPTY') {
@@ -471,9 +552,17 @@ async function doSync(force, { autoUnlockView = true } = {}) {
     await loadStore()
     showUnlockView(false)
     render()
+    const buried = Number(r.buriedCount) || 0
+    const allBuried = r.count === 0 && buried > 0
     setStatus(
-      r.cached ? `已连接 KPVault · ${r.count} 条（缓存最新）` : `已同步 ${r.count} 条`,
-      'ok',
+      r.stale
+        ? `已连接 KPVault · ${r.count} 条（应用索引还在重建，先显示上次缓存；稍后再点「刷新列表」）`
+        : allBuried
+          ? `已连接 · 0 条可见（另有 ${buried} 条在回收站，KPVault 不显示回收站条目）`
+          : r.cached
+            ? `已连接 KPVault · ${r.count} 条（缓存最新）`
+            : `已同步 ${r.count} 条`,
+      r.stale || allBuried ? 'err' : 'ok',
     )
     return
   }
@@ -508,7 +597,13 @@ async function doSync(force, { autoUnlockView = true } = {}) {
     $('port').value = String(r.portFixed)
     setStatus(`端口已自动修正为 ${r.portFixed} · 点「刷新列表」连接`, 'err')
   } else {
-    setStatus('未连接 KPVault · 列表来自缓存（点下方按钮启动应用）', 'err')
+    const { autoLaunch } = await getConfig()
+    setStatus(
+      autoLaunch
+        ? '未连接 KPVault · 列表来自缓存（点条目或下方按钮会启动应用）'
+        : '未连接 KPVault · 列表来自缓存（点下方按钮启动应用）',
+      'err',
+    )
   }
   showError(r?.message || '')
   showLaunch(!r?.portFixed)
@@ -533,8 +628,9 @@ async function init() {
   view.url = tab?.url || ''
   view.host = KP.pageHost(view.url)
 
-  const { token, port } = await getConfig()
+  const { token, port, autoLaunch } = await getConfig()
   $('port').value = String(port)
+  $('autoLaunch').checked = autoLaunch
 
   if (!token) {
     $('pair').classList.remove('hidden')
@@ -572,28 +668,23 @@ $('cancelPair').addEventListener('click', () => void init())
 
 $('sync').addEventListener('click', () => void doSync(true))
 
-/** 只启动应用：成功/失败都只更新状态与索引，绝不自动续做填充（v1.43） */
+$('autoLaunch').addEventListener('change', (e) => {
+  // 只落 storage，background 每次 ensureBridge 现读，无需通知
+  void chrome.storage.local.set({ autoLaunch: Boolean(e.target.checked) })
+})
+
+/**
+ * 手动启动应用（v0.3.5）：启动成功后立刻同步一次 —— 刚起来必然锁定，
+ * `doSync(true)` 会直接把解锁视图顶上来，输完密码列表就有了，不用再点「刷新列表」。
+ */
 $('launch').addEventListener('click', async () => {
   const btn = $('launch')
   btn.disabled = true
-  showError('')
-  setStatus('正在启动 KPVault…（若浏览器弹出确认框，请点「打开」）')
-  try {
-    const r = await rpc('launch')
-    if (r?.ok) {
-      setStatus('KPVault 已启动', 'ok')
-      await doSync(false)
-    } else {
-      setStatus('未能确认启动', 'err')
-      showError(r?.message || '')
-    }
-  } catch {
-    // 外部协议确认框会让 popup 失焦关闭，收不到回执是常态：后台轮询仍在跑，
-    // 下次打开弹窗会自动重新同步；不在这里做任何自动填充。
-    setStatus('已请求启动 KPVault，请稍后点「刷新列表」确认')
-  } finally {
-    btn.disabled = false
-  }
+  const b = await bringUp('', { manual: true })
+  btn.disabled = false
+  if (!b.ok) return
+  setStatus('KPVault 已启动', 'ok')
+  if (!b.locked) await doSync(true)
 })
 
 /**
@@ -660,7 +751,7 @@ $('savePage').addEventListener('click', async () => {
  * 保存一份登录。锁定时不报"先解锁再点一次"，而是切到解锁视图并记住这份数据，
  * 解锁成功后 `handleUnlock` 会自动把保存做完。
  */
-async function savePageData(payload) {
+async function savePageData(payload, opts = {}) {
   showError('')
   const r = await rpc('save', payload)
 
@@ -674,6 +765,23 @@ async function savePageData(payload) {
     pendingSavePage = payload
     showUnlockView(true, { hint: '解锁后自动保存此页登录', allowCancel: Boolean(store.cache) })
     return
+  }
+
+  if (r?.code === 'OFFLINE') {
+    if (opts.retried) {
+      showError(r.message || '连不上本机应用')
+      return
+    }
+    // 用户已经点了保存，值得等应用起来
+    pendingSavePage = payload
+    const b = await bringUp('解锁后自动保存此页登录')
+    if (!b.ok) {
+      pendingSavePage = null
+      return
+    }
+    if (b.locked) return
+    pendingSavePage = null
+    return savePageData(payload, { retried: true })
   }
 
   showError(r?.message || '保存失败')

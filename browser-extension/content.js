@@ -280,6 +280,14 @@
     }
   }
 
+  /**
+   * 页面内轻提示。用于"右键菜单 → 要拉起应用"这种**没有浮层可显示进度**的场景：
+   * 拉起要等十几秒，中间没有任何反馈会让人以为按钮没反应。
+   */
+  function notify(text, isErr = false) {
+    void bg('toast', { text, err: Boolean(isErr) })
+  }
+
   /* ---------------- 浮层 ---------------- */
 
   const FONT = 'font: 13px/1.5 system-ui, -apple-system, "Microsoft YaHei", sans-serif;'
@@ -477,7 +485,43 @@
     }
 
     setPanelMessage('正在取密码…')
-    const r = await bg('reveal', { path: entry.p, url: location.href })
+    let r = await bg('reveal', { path: entry.p, url: location.href })
+
+    /**
+     * 应用没启动（v0.3.5）：直接拉起，再把这一次填充做完。
+     * 原来这里只显示一句"连不上本机应用"，用户得自己去点扩展图标找启动按钮、再回来重点条目。
+     */
+    if (r && r.code === 'OFFLINE') {
+      setPanelMessage('KPVault 没在运行，正在启动…（浏览器弹「打开 KPVault？」时请点打开）')
+      const b = await bg('ensureBridge')
+      if (!b || !b.ok) {
+        setPanelMessage((b && b.message) || '没能启动 KPVault')
+        return
+      }
+      // 拉起要十几秒，期间页面可能重渲染：原输入框一旦脱离文档就不能再往里写
+      if (!anchor.isConnected) {
+        setPanelMessage('KPVault 已启动，但输入框已失效：请重新点一下输入框再选账号')
+        return
+      }
+      if (b.locked) {
+        /**
+         * 解锁由应用自己的窗口承接（v0.3.5 方案 B）：应用窗口已经在最前面、密码框自动聚焦，
+         * 扩展这边只等结果，不再另开解锁小窗 —— 两处都要密码只会互相打架。
+         */
+        setPanelMessage('KPVault 已启动，请在 KPVault 窗口输入主密码，解锁后自动填入…')
+        const w = await bg('waitUnlock')
+        if (!w || !w.ok) {
+          setPanelMessage((w && w.message) || '等待解锁超时，请重新点一次账号')
+          return
+        }
+        if (!anchor.isConnected) {
+          setPanelMessage('已解锁，但输入框已失效：请重新点一下输入框再选账号')
+          return
+        }
+      }
+      setPanelMessage('正在取密码…')
+      r = await bg('reveal', { path: entry.p, url: location.href })
+    }
 
     if (r && r.code === 'LOCKED') {
       // 锁定：收起浮层，交给扩展弹一个独立的解锁窗口。
@@ -609,19 +653,52 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
     save.addEventListener('click', async () => {
       save.disabled = true
       save.textContent = '保存中…'
-      const r = await bg('save', { url, username, password, title: saveTitle, path: target })
+      const payload = { url, username, password, title: saveTitle, path: target }
+
+      const resetLabel = () => {
+        save.disabled = false
+        save.textContent = update ? '覆盖' : '保存'
+      }
+
+      let r = await bg('save', payload)
+
+      /**
+       * 应用没启动（v0.3.5）：用户是**明确点了保存**，拉起后要把这次保存做完。
+       * 与"登录后自动提示"不同 —— 那条路径 OFFLINE 时静默不打扰（见 offerSave），
+       * 只有这里用户已经表达意图，才值得等十几秒。
+       */
+      if (r && r.code === 'OFFLINE') {
+        msg.textContent = 'KPVault 没在运行，正在启动…（浏览器弹「打开 KPVault？」时请点打开）'
+        const b = await bg('ensureBridge')
+        if (!b || !b.ok) {
+          resetLabel()
+          msg.textContent = (b && b.message) || '没能启动 KPVault'
+          return
+        }
+        if (b.locked) {
+          // 应用窗口承接解锁（方案 B）：等解锁后重试保存，不占用 pendingSaveIntent 那条小窗链路
+          msg.textContent = '请在 KPVault 窗口输入主密码，解锁后自动保存…'
+          const w = await bg('waitUnlock')
+          if (!w || !w.ok) {
+            resetLabel()
+            msg.textContent = (w && w.message) || '等待解锁超时'
+            return
+          }
+        }
+        r = await bg('save', payload)
+      }
+
       if (r && r.ok) {
         msg.textContent = `已保存：${r.path}`
         if (bubbleTimer) clearTimeout(bubbleTimer)
         bubbleTimer = setTimeout(closeBubble, 2200)
         return
       }
-      save.disabled = false
-      save.textContent = update ? '覆盖' : '保存'
+      resetLabel()
       if (r && r.code === 'LOCKED') {
         // 不再要求"先去应用里解锁、回来再点一次"：记住这份数据，弹独立解锁窗口，
         // 解锁成功后由窗口通过 takeSaveIntent 取走并直接完成保存。
-        pendingSaveIntent = { url, username, password, title: saveTitle, path: target }
+        pendingSaveIntent = payload
         msg.textContent = '已弹出解锁窗口，解锁后会自动保存'
         await bg('openUnlock', { mode: 'save', title: saveTitle || hostOf(url) })
         return
@@ -856,7 +933,31 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
     }
 
     // ---- 只填密码：必须 reveal ----
-    const r = await bg('reveal', { path: entry.p, url: location.href })
+    let r = await bg('reveal', { path: entry.p, url: location.href })
+
+    /**
+     * 应用没启动（v0.3.5）：拉起后把这次填充做完。
+     * 右键菜单没有浮层可显示进度，用页面内提示顶上（拉起要十几秒）。
+     */
+    if (r && r.code === 'OFFLINE') {
+      notify('KPVault 没在运行，正在启动…（浏览器弹「打开 KPVault？」时请点打开）')
+      const b = await bg('ensureBridge')
+      if (!b || !b.ok) return { ok: false, message: (b && b.message) || '没能启动 KPVault' }
+      // 语义是"填到我右键的那个框"，锚点失效就不能退回到别的框去猜
+      if (!anchor.isConnected) {
+        return { ok: false, message: 'KPVault 已启动，但那个输入框已失效：请重新点一下输入框再右键' }
+      }
+      if (b.locked) {
+        // 应用窗口承接解锁（方案 B）：等它解锁，然后填回右键的那个框
+        notify('KPVault 已启动：请在 KPVault 窗口输入主密码，解锁后自动填入')
+        const w = await bg('waitUnlock')
+        if (!w || !w.ok) return { ok: false, message: (w && w.message) || '等待解锁超时' }
+        if (!anchor.isConnected) {
+          return { ok: false, message: '已解锁，但那个输入框已失效：请重新点一下输入框再右键' }
+        }
+      }
+      r = await bg('reveal', { path: entry.p, url: location.href })
+    }
 
     if (r && r.code === 'LOCKED') {
       // 解锁窗口解锁后会发 fill；记住锚点与字段，别让它去填页面里别的框
