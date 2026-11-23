@@ -11,7 +11,7 @@
 
 import { createHash } from 'node:crypto'
 import { request as httpRequest, type IncomingMessage } from 'node:http'
-import { request as httpsRequest } from 'node:https'
+import { request as httpsRequest, type RequestOptions } from 'node:https'
 import { basename } from 'node:path'
 import { URL } from 'node:url'
 import { t } from '../i18n'
@@ -33,7 +33,22 @@ export interface DavOptions extends DavAuth {
   /** 服务器根地址，如 https://dav.jianguoyun.com/dav */
   baseUrl: string
   timeoutMs?: number
+  /** 允许自签 / 不受信任的证书（家用 NAS 常见）。默认 false */
+  allowSelfSigned?: boolean
 }
+
+/**
+ * 证书类错误的 code。这些错误对用户来说只有一个动作可做：确认是自己人 → 打开
+ * 「允许自签证书」；甩一个 `DEPTH_ZERO_SELF_SIGNED_CERT` 出去等于没说。
+ */
+const CERT_ERRORS = new Set([
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'CERT_HAS_EXPIRED',
+  'ERR_TLS_CERT_ALTNAME_INVALID',
+])
 
 function basicAuth(auth: DavAuth): string {
   return `Basic ${Buffer.from(`${auth.username}:${auth.password}`, 'utf8').toString('base64')}`
@@ -58,26 +73,32 @@ function send(
   method: string,
   url: string,
   auth: DavAuth,
-  opts: { body?: Buffer | string; headers?: Record<string, string>; timeoutMs?: number } = {},
+  opts: {
+    body?: Buffer | string
+    headers?: Record<string, string>
+    timeoutMs?: number
+    allowSelfSigned?: boolean
+  } = {},
 ): Promise<RawResponse> {
   return new Promise((resolve, reject) => {
     const u = new URL(url)
     const isHttps = u.protocol === 'https:'
     const fn = isHttps ? httpsRequest : httpRequest
-    const req = fn(
-      {
-        method,
-        protocol: u.protocol,
-        hostname: u.hostname,
-        port: u.port || (isHttps ? 443 : 80),
-        path: `${u.pathname}${u.search}`,
-        headers: {
-          Authorization: basicAuth(auth),
-          ...(opts.headers ?? {}),
-        },
-        timeout: opts.timeoutMs ?? 20_000,
+    const options: RequestOptions = {
+      method,
+      protocol: u.protocol,
+      hostname: u.hostname,
+      port: u.port || (isHttps ? 443 : 80),
+      path: `${u.pathname}${u.search}`,
+      headers: {
+        Authorization: basicAuth(auth),
+        ...(opts.headers ?? {}),
       },
-      (res: IncomingMessage) => {
+      timeout: opts.timeoutMs ?? 20_000,
+      // 家用 NAS 基本是自签证书；只在这一层放开，不影响应用其它 HTTPS 请求
+      ...(isHttps && opts.allowSelfSigned ? { rejectUnauthorized: false } : {}),
+    }
+    const req = fn(options, (res: IncomingMessage) => {
         const chunks: Buffer[] = []
         res.on('data', (c: Buffer) => chunks.push(c))
         res.on('end', () =>
@@ -90,7 +111,13 @@ function send(
       },
     )
     req.on('timeout', () => req.destroy(new Error(t('davMsg.timeout'))))
-    req.on('error', reject)
+    req.on('error', (err: NodeJS.ErrnoException) => {
+      if (isHttps && !opts.allowSelfSigned && err.code && CERT_ERRORS.has(err.code)) {
+        reject(new Error(t('davMsg.certUntrusted')))
+        return
+      }
+      reject(err)
+    })
     if (opts.body !== undefined) req.write(opts.body)
     req.end()
   })
@@ -110,6 +137,15 @@ function prop(xml: string, tag: string): string {
 export class WebDavClient {
   constructor(private readonly opts: DavOptions) {}
 
+  /** 所有请求都从这里走：把 allowSelfSigned 与超时统一注入，避免某个方法漏传 */
+  private call(
+    method: string,
+    url: string,
+    opts: { body?: Buffer | string; headers?: Record<string, string>; timeoutMs?: number } = {},
+  ): Promise<RawResponse> {
+    return send(method, url, this.opts, { ...opts, allowSelfSigned: this.opts.allowSelfSigned })
+  }
+
   /** 远端是否存在、以及版本标识 */
   async stat(relativePath: string): Promise<DavEntry> {
     const url = joinUrl(this.opts.baseUrl, relativePath)
@@ -119,7 +155,7 @@ export class WebDavClient {
       '<d:getetag/><d:getcontentlength/><d:getlastmodified/>' +
       '</d:prop></d:propfind>'
 
-    const res = await send('PROPFIND', url, this.opts, {
+    const res = await this.call('PROPFIND', url, {
       body,
       headers: { Depth: '0', 'Content-Type': 'application/xml; charset=utf-8' },
       timeoutMs: this.opts.timeoutMs,
@@ -143,25 +179,34 @@ export class WebDavClient {
 
   /** 建目录；已存在（405）视为成功 */
   async mkcol(relativePath: string): Promise<void> {
-    const res = await send('MKCOL', joinUrl(this.opts.baseUrl, relativePath), this.opts, {
+    const res = await this.call('MKCOL', joinUrl(this.opts.baseUrl, relativePath), {
       timeoutMs: this.opts.timeoutMs,
     })
     if (res.status === 201 || res.status === 200 || res.status === 405) return
     throw new Error(t('davMsg.mkcolFailed', { status: res.status }))
   }
 
-  /** 逐级建目录（WebDAV 的 MKCOL 一次只能建一层，和 CLI 的 mkdir 一个脾气） */
-  async ensureDir(relativeDir: string): Promise<void> {
+  /**
+   * 逐级建目录（WebDAV 的 MKCOL 一次只能建一层，和 CLI 的 mkdir 一个脾气）。
+   * 返回**最后一次失败的原因**：NAS 的根是「共享文件夹列表」，在根上建目录会被拒，
+   * 这时候如果只报「上传失败：HTTP 409」用户根本不知道该改哪个字段。
+   */
+  async ensureDir(relativeDir: string): Promise<string> {
     const parts = relativeDir.split('/').filter(Boolean)
     let acc = ''
+    let lastError = ''
     for (const part of parts) {
       acc = acc ? `${acc}/${part}` : part
-      await this.mkcol(acc).catch(() => undefined)
+      lastError = await this.mkcol(acc).then(
+        () => '',
+        (err: unknown) => (err instanceof Error ? err.message : String(err)),
+      )
     }
+    return lastError
   }
 
   async download(relativePath: string): Promise<Buffer> {
-    const res = await send('GET', joinUrl(this.opts.baseUrl, relativePath), this.opts, {
+    const res = await this.call('GET', joinUrl(this.opts.baseUrl, relativePath), {
       timeoutMs: this.opts.timeoutMs,
     })
     if (res.status !== 200) throw new Error(t('davMsg.downloadHttp', { status: res.status }))
@@ -177,18 +222,19 @@ export class WebDavClient {
   async uploadAtomic(relativePath: string, data: Buffer): Promise<string> {
     const tmp = `${relativePath}.uploading-${Date.now().toString(36)}`
     const dir = relativePath.includes('/') ? relativePath.slice(0, relativePath.lastIndexOf('/')) : ''
-    if (dir) await this.ensureDir(dir)
+    const dirError = dir ? await this.ensureDir(dir) : ''
 
-    const put = await send('PUT', joinUrl(this.opts.baseUrl, tmp), this.opts, {
+    const put = await this.call('PUT', joinUrl(this.opts.baseUrl, tmp), {
       body: data,
       headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(data.length) },
       timeoutMs: Math.max(this.opts.timeoutMs ?? 20_000, 60_000),
     })
     if (put.status !== 201 && put.status !== 200 && put.status !== 204) {
-      throw new Error(t('davMsg.uploadHttp', { status: put.status }))
+      const hint = dirError && (put.status === 403 || put.status === 409) ? ` ${t('davMsg.dirHint')}` : ''
+      throw new Error(t('davMsg.uploadHttp', { status: put.status }) + hint)
     }
 
-    const move = await send('MOVE', joinUrl(this.opts.baseUrl, tmp), this.opts, {
+    const move = await this.call('MOVE', joinUrl(this.opts.baseUrl, tmp), {
       headers: {
         Destination: joinUrl(this.opts.baseUrl, relativePath),
         Overwrite: 'T',
@@ -198,13 +244,16 @@ export class WebDavClient {
     if (move.status === 201 || move.status === 204 || move.status === 200) return tmp
 
     // 服务器不支持 MOVE（少见）：退化为直接 PUT，并如实告知调用方
-    const overwrite = await send('PUT', joinUrl(this.opts.baseUrl, relativePath), this.opts, {
+    const overwrite = await this.call('PUT', joinUrl(this.opts.baseUrl, relativePath), {
       body: data,
       headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(data.length) },
       timeoutMs: Math.max(this.opts.timeoutMs ?? 20_000, 60_000),
     })
     if (overwrite.status !== 201 && overwrite.status !== 200 && overwrite.status !== 204) {
-      throw new Error(t('davMsg.moveFailed', { move: move.status, overwrite: overwrite.status }))
+      const hint = dirError && (overwrite.status === 403 || overwrite.status === 409) ? ` ${t('davMsg.dirHint')}` : ''
+      throw new Error(
+        t('davMsg.moveFailed', { move: move.status, overwrite: overwrite.status }) + hint,
+      )
     }
     return relativePath
   }

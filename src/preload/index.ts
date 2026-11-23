@@ -114,7 +114,7 @@ const api: VaultApi = {
       call(CH.appCopyText, text),
     webdavState: () => call(CH.webdavState),
     patchWebdav: (patch: WebDavPatch) => call(CH.webdavPatch, patch),
-    testWebdav: () => call(CH.webdavTest),
+    testWebdav: (patch?: WebDavPatch) => call(CH.webdavTest, patch),
     syncWebdavNow: () => call(CH.webdavSyncNow),
     downloadVaultFromWebdav: () => call(CH.webdavDownloadVault),
     onWebdavState: (cb: (s: WebDavSettings) => void): (() => void) => {

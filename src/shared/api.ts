@@ -87,8 +87,11 @@ export interface VaultApi {
     webdavState(): Promise<{ ok: boolean; state: WebDavSettings }>
     /** 改 WebDAV 配置（密码为空串表示清除） */
     patchWebdav(patch: WebDavPatch): Promise<{ ok: boolean; state: WebDavSettings }>
-    /** 用当前配置试连一次 */
-    testWebdav(): Promise<{ ok: boolean; message: string }>
+    /**
+     * 试连一次。可传草稿覆盖配置里未保存的值（设置页点「测试连接」时）：
+     * 不传 = 用已保存的配置；传了 = 只影响这一次测试，**不落盘**。
+     */
+    testWebdav(patch?: WebDavPatch): Promise<{ ok: boolean; message: string }>
     /** 立即同步（无视冲突阻塞） */
     syncWebdavNow(): Promise<RemoteSyncResult>
     /** 新设备：把远端主库下载到固定位置（本地已有库时拒绝，绝不覆盖） */

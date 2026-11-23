@@ -131,6 +131,24 @@
 .dav-restore p {
   margin: 0;
 }
+/* 输入框占满一行：服务器地址比用户名长得多，窄框里看不清填没填对 */
+.dav-restore > input {
+  width: 100%;
+}
+/* 自签证书勾选项：checkbox 与文字同一行，且不要被上面的 100% 拉宽 */
+.dav-restore .check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.dav-restore .check input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
 
 .panel {
   padding: 28px;
@@ -885,6 +903,50 @@ button.mini {
 .settings-panel > .backup-head h2 {
   margin: 0;
   font-size: 16px;
+}
+
+/**
+ * 设置页很长（会话 / 语言 / 主密码 / 快捷键 / 更新 / WebDAV / 浏览器 / 关于），
+ * 把标题栏钉在顶部，保存按钮不用滚到底才能点。
+ *
+ * 负 margin 吃掉面板的 20px 内边距、再用等量 padding 补回来：
+ * 滚动时内容才不会从页头上方那条缝里露出来（背景必须不透明）。
+ * 宽度仍跟随 720px 内容列 —— 面板里的内容都不会超出这一列，所以右侧不会“漏”内容。
+ */
+.settings-panel > .backup-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  margin: -20px 0 0;
+  padding: 20px 0 12px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  /* 轻微投影：滚动时能看出这是浮在内容之上的层 */
+  box-shadow: 0 8px 12px -10px rgba(0, 0, 0, 0.85);
+}
+
+/**
+ * 兜底：某些实现里 sticky 是从内容盒（而非滚动视口）算起的，
+ * 那样页头上方会留出一条 20px 的缝，滚动的分组会从这里露出来。
+ * 用一块跟着页头走的等高色块盖住它 —— 颜色与面板底色相同，静止时看不出来。
+ */
+.settings-panel > .backup-head::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  height: 20px;
+  background: var(--bg);
+}
+
+/* 窗口窄时先压标题，别把「保存 / 关闭」挤出行外 */
+.settings-panel > .backup-head .row {
+  flex: none;
+}
+
+.settings-panel > .backup-head .hint {
+  white-space: nowrap;
 }
 
 .settings-group {

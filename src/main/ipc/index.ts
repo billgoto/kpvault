@@ -1085,6 +1085,7 @@ export function registerIpc(ctx: IpcContext): void {
         username: opts.username,
         password: opts.password,
         timeoutMs: 30_000,
+        allowSelfSigned: Boolean(opts.allowSelfSigned),
       }),
   )
 
@@ -1100,6 +1101,7 @@ export function registerIpc(ctx: IpcContext): void {
       remoteDir: cfg.remoteDir,
       autoUpload: cfg.autoUpload,
       intervalMs: cfg.intervalMs,
+      allowSelfSigned: cfg.allowSelfSigned,
       hasPassword: Boolean(cfg.passwordEnc),
       passwordPlain: cfg.passwordPlain,
       running: st.running,
@@ -1121,6 +1123,7 @@ export function registerIpc(ctx: IpcContext): void {
     if (typeof w.username === 'string') next.username = w.username.trim()
     if (typeof w.remoteDir === 'string') next.remoteDir = w.remoteDir.trim() || '/kpvault'
     if (typeof w.autoUpload === 'boolean') next.autoUpload = w.autoUpload
+    if (typeof w.allowSelfSigned === 'boolean') next.allowSelfSigned = w.allowSelfSigned
     if (typeof w.intervalMs === 'number' && Number.isFinite(w.intervalMs)) {
       next.intervalMs = Math.max(15_000, Math.min(3_600_000, Math.round(w.intervalMs)))
     }
@@ -1176,6 +1179,7 @@ export function registerIpc(ctx: IpcContext): void {
       vaultPath,
       username: cred.username,
       password: cred.password,
+      allowSelfSigned: cfg.allowSelfSigned,
     })
     pushWebdav()
     return r
@@ -1886,19 +1890,35 @@ export function registerIpc(ctx: IpcContext): void {
     return { ok: true, state: webdavSnapshot() }
   })
 
-  ipcMain.handle(CH.webdavTest, async () => {
+  /**
+   * 测试连接。可传草稿：设置页改成「填完统一点保存」之后，用户往往想**先试再存**
+   * —— 只把草稿覆盖到这一次请求上，配置一个字节都不动。
+   */
+  ipcMain.handle(CH.webdavTest, async (_e, patch?: WebDavPatch) => {
     const cfg = ctx.config.get().webdav
-    if (!cfg.url || !cfg.username) {
+    const url = (patch?.url ?? cfg.url).trim()
+    const username = (patch?.username ?? cfg.username).trim()
+    const allowSelfSigned =
+      typeof patch?.allowSelfSigned === 'boolean' ? patch.allowSelfSigned : cfg.allowSelfSigned
+
+    if (!url || !username) {
       return { ok: false, message: t('davMsg.needUrlUser') }
     }
-    const cred = await davCredentials()
-    if (!cred) return { ok: false, message: t('davMsg.needPassword') }
+
+    // 密码：草稿里填了就用草稿（首次配置时配置里还没存）；否则用已保存的
+    let password = typeof patch?.password === 'string' ? patch.password : ''
+    if (!password) {
+      const cred = await davCredentials()
+      password = cred?.password ?? ''
+    }
+    if (!password) return { ok: false, message: t('davMsg.needPassword') }
 
     const client = new WebDavClient({
-      baseUrl: cfg.url,
-      username: cred.username,
-      password: cred.password,
+      baseUrl: url,
+      username,
+      password,
       timeoutMs: 20_000,
+      allowSelfSigned,
     })
     return client.test()
   })
@@ -1930,6 +1950,7 @@ export function registerIpc(ctx: IpcContext): void {
       username: cred.username,
       password: cred.password,
       timeoutMs: 30_000,
+      allowSelfSigned: cfg.allowSelfSigned,
     })
     const remotePath = remoteVaultPath(cfg.remoteDir, target)
 

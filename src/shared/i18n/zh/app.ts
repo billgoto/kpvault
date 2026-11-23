@@ -132,10 +132,24 @@ export const app = {
   'settings.davGroup': 'WebDAV 同步主库',
   'settings.enable': '启用',
   'settings.provider': '服务商',
+  'settings.davUrl': '服务器地址',
+  'settings.davUrlPlaceholder': 'https://dav.example.com/dav',
+  'settings.davUrlHint':
+    '家用 NAS 填 https://IP:5006（群晖 / 飞牛 / 威联通，或 FN Connect 给的地址）；Nextcloud 形如 https://域名/remote.php/dav/files/用户名；OpenList / rclone 网关形如 http://IP:5244/dav。填完点「测试连接」验证。',
+  'settings.save': '保存',
+  'settings.unsaved': '有未保存的改动',
+  'settings.davSaveHint': '「测试连接」用上面填写的内容试连、不会保存；改动要点右上角的「保存」才生效。',
+  'settings.davNeedUrl': '请先填服务器地址',
+  'settings.davSelfSigned': '允许自签证书',
+  'settings.davSelfSignedWarn':
+    '开启后会跳过 HTTPS 证书校验（中间人无法被发现）。只对自家 NAS / 自建服务器打开，公网服务不要开。',
+  'settings.davRemoteDirPlaceholder': '/kpvault（须落在已共享的文件夹内）',
+  'settings.davRemoteDirHint':
+    '远端目录必须放在已共享的文件夹里：NAS 的根是「共享文件夹列表」，在根上建目录会失败（例如 /个人文件/kpvault）。',
   'settings.username': '用户名',
   'settings.password': '密码',
   'settings.davPasswordSaved': '已保存，留空表示不修改',
-  'settings.davPasswordPlaceholder': '应用密码（不是登录密码）',
+  'settings.davPasswordPlaceholder': '密码（坚果云 / pCloud 用「应用密码」，NAS 用设备账号密码）',
   'settings.davRemoteDir': '远端目录',
   'settings.davAutoUpload': '写库后自动上传',
   'settings.davInterval': '检查远端的间隔',
@@ -290,7 +304,7 @@ export const app = {
   'setup.davBody': '如果另一台电脑已经把库同步到 WebDAV，用这里把库拉下来 —— 不要在这台机器上新建库，否则会变成两个不同的库。',
   'setup.davProvider': 'WebDAV 服务商',
   'setup.davUserPlaceholder': '用户名（坚果云是邮箱）',
-  'setup.davPasswordPlaceholder': '应用密码（不是登录密码）',
+  'setup.davPasswordPlaceholder': '密码（坚果云 / pCloud 用「应用密码」，NAS 用设备账号密码）',
   'setup.downloading': '下载中…',
   'setup.downloadDb': '下载数据库',
   'setup.fixedHint': '位置固定是为了不和网盘同步互相覆盖；多设备同步请用「WebDAV 同步主库」。主密码不会存到任何地方，忘了就打不开。',
@@ -377,6 +391,8 @@ export const app = {
   'session.kdfOnUnlock': 'KDF 强度偏低：{raw}（建议在 KeePassXC GUI 里改为 Argon2id）',
 
   // ---- settings store ----
+  'settingsStore.saved': '设置已保存',
+  'settingsStore.shortcutFailed': '全局快捷键注册失败（可能被别的程序占用），已保持关闭',
   'settingsStore.davSaveFailed': '保存 WebDAV 配置失败',
   'settingsStore.testOk': '连接成功',
   'settingsStore.testFailed': '测试失败',

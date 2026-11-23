@@ -174,6 +174,8 @@ export interface WebDavPatch {
   remoteDir?: string
   autoUpload?: boolean
   intervalMs?: number
+  /** 允许自签 / 不受信任的证书（家用 NAS 常见）。默认 false */
+  allowSelfSigned?: boolean
 }
 
 /** 一次 WebDAV 同步的结果（渲染层只需 message 与 action） */
@@ -191,6 +193,7 @@ export interface WebDavSettings {  enabled: boolean
   remoteDir: string
   autoUpload: boolean
   intervalMs: number
+  allowSelfSigned: boolean
   hasPassword: boolean
   passwordPlain: boolean
   running: boolean

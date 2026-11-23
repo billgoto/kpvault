@@ -96,6 +96,8 @@ export interface RemoteSyncOptions {
   /** 每次同步现取的凭据（密码是 safeStorage 解密出来的，不缓存） */
   username: string
   password: string
+  /** 允许自签证书（家用 NAS）；由配置透传给 WebDavClient */
+  allowSelfSigned?: boolean
 }
 
 export class RemoteSyncer {

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { DAV_PROVIDERS } from '../../../shared/dav'
+import { computed } from 'vue'
+import { DAV_PROVIDERS, providerOf } from '../../../shared/dav'
 import { useSessionStore } from '../stores/session'
 import { useUiStore } from '../stores/ui'
 import { t, providerLabel } from '../i18n'
@@ -7,6 +8,9 @@ import UnlockView from './UnlockView.vue'
 
 const ui = useUiStore()
 const session = useSessionStore()
+
+/** 下拉只是快捷填入；地址以输入框为准（自建 NAS 的地址没法做预置） */
+const davProviderValue = computed(() => providerOf(session.davRestoreUrl)?.url ?? '')
 </script>
 
 <template>
@@ -43,9 +47,20 @@ const session = useSessionStore()
       <p class="muted">
         {{ t('setup.davBody') }}
       </p>
-      <select v-model="session.davRestoreUrl" :aria-label="t('setup.davProvider')">
-        <option v-for="p in DAV_PROVIDERS" :key="p.url" :value="p.url">{{ providerLabel(p) }}</option>
+      <select
+        :value="davProviderValue"
+        :aria-label="t('setup.davProvider')"
+        @change="session.davRestoreUrl = ($event.target as HTMLSelectElement).value"
+      >
+        <option v-for="p in DAV_PROVIDERS" :key="p.label" :value="p.url">{{ providerLabel(p) }}</option>
       </select>
+      <input
+        v-model="session.davRestoreUrl"
+        :placeholder="t('settings.davUrlPlaceholder')"
+        spellcheck="false"
+        autocomplete="off"
+      />
+      <p class="hint-line">{{ t('settings.davUrlHint') }}</p>
       <input v-model="session.davRestoreUser" :placeholder="t('setup.davUserPlaceholder')" autocomplete="off" />
       <input
         v-model="session.davRestorePassword"
@@ -53,6 +68,10 @@ const session = useSessionStore()
         :placeholder="t('setup.davPasswordPlaceholder')"
         autocomplete="off"
       />
+      <label class="check">
+        <input v-model="session.davRestoreSelfSigned" type="checkbox" />
+        <span>{{ t('settings.davSelfSigned') }}</span>
+      </label>
       <div class="row">
         <button class="primary" :disabled="ui.busy" @click="session.restoreFromWebdav">
           <span v-if="ui.action === 'davRestore'" class="spinner sm" />

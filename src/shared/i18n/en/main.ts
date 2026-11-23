@@ -174,6 +174,8 @@ export const main: Record<keyof MainMessages, string> = {
   'syncMsg.conflictSaved': 'The remote already holds a different vault (probably from another computer). It was saved as "{file}"; the local vault was left untouched.',
 
   'davMsg.timeout': 'The WebDAV request timed out',
+  'davMsg.dirHint': '(the remote folder could not be created: a NAS root is a list of shared folders, so put the remote folder inside one — e.g. /Personal/kpvault)',
+  'davMsg.certUntrusted': 'The server\u2019s HTTPS certificate is not trusted (self-signed certificates are common). If it is your own server, turn on "Allow self-signed certificate" and try again.',
   'davMsg.propfindFailed': 'PROPFIND failed: HTTP {status}',
   'davMsg.mkcolFailed': 'MKCOL failed: HTTP {status}',
   'davMsg.downloadHttp': 'Download failed: HTTP {status}',

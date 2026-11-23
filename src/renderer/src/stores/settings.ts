@@ -1,19 +1,23 @@
-import { ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { defineStore } from 'pinia'
-import { DEFAULT_DAV_URL } from '../../../shared/dav'
 import { useBackupStore } from './backup'
 import { useSyncStore } from './sync'
 import { useUiStore } from './ui'
 import { setLang, t } from '../i18n'
+import type { LanguageSetting } from '../../../shared/i18n'
 import type {
   AppSettings, BrowserBridgeState, SettingsPatch, UpdateState, WebDavPatch, WebDavSettings,
 } from '../../../shared/types'
 
 /**
- * 设置域：会话/窗口/快捷键/更新源/浏览器配对 + L1 更新检查。
+ * 设置域：会话/窗口/语言/快捷键/更新源/浏览器配对/WebDAV + L1 更新检查。
  *
- * 改动即时生效（主进程改完回一条最新的 settings），所以这里不做"草稿-保存"，每个控件直接 patch。
- * 更新清单地址不在界面上暴露（内置在 config 默认值里），所以这里没有对应的 draft。
+ * **整页「草稿 + 保存」**（v0.4.1）：所有可编辑项先写进 `draft`，点右上角「保存」才一次性提交。
+ * 之前每个控件 `@change` 就落盘：改 WebDAV 地址会立刻重建定时器并发出一次网络请求，
+ * 也容易留下一半新一半旧的配置（刚勾了启用、地址还没填完就已经生效了）。
+ *
+ * 例外是**动作**而不是配置项，仍然即时生效：立即同步 / 测试连接 / 更换令牌 /
+ * 复制令牌与端口 / 打开目录 / 改主密码 / 检查更新。
  */
 export const useSettingsStore = defineStore('settings', () => {
   const ui = useUiStore()
@@ -24,10 +28,174 @@ export const useSettingsStore = defineStore('settings', () => {
   const settings = ref<AppSettings | null>(null)
   const browser = ref<BrowserBridgeState | null>(null)
 
-  // ---- WebDAV 同步主库（v1.36） ----
+  // ---- WebDAV 同步主库（只读展示 + 动作） ----
   const dav = ref<WebDavSettings | null>(null)
   const davBusy = ref(false)
   const davMessage = ref('')
+
+  // ---- 更新（L1） ----
+  const update = ref<UpdateState>({ enabled: false, currentVersion: '', status: 'disabled' })
+  const updateOpen = ref(false)
+
+  // ---------------- 整页草稿 ----------------
+
+  const draft = reactive({
+    idleTimeoutMs: 300_000,
+    closeToTray: true,
+    language: 'auto' as LanguageSetting,
+    globalShortcut: false,
+    updateEnabled: false,
+    /** 浏览器填充：启用本地桥（保存时才真的启停本地服务） */
+    browserEnabled: false,
+    /** 填充前在应用内确认 */
+    confirmReveal: false,
+    dav: {
+      enabled: false,
+      url: '',
+      username: '',
+      password: '',
+      remoteDir: '/kpvault',
+      autoUpload: true,
+      intervalMs: 60_000,
+      allowSelfSigned: false,
+    },
+  })
+
+  /**
+   * 把**已保存**的值灌回草稿。
+   * 只在打开面板、保存成功后调用 —— 后台推送（自动同步的状态更新）不能调它，
+   * 否则用户正输入的地址会被冲掉。
+   */
+  function fillDraft(): void {
+    const s = settings.value
+    if (s) {
+      draft.idleTimeoutMs = s.idleTimeoutMs
+      draft.closeToTray = s.closeToTray
+      draft.language = s.language
+      draft.globalShortcut = s.globalShortcut
+      draft.updateEnabled = s.updateEnabled
+      draft.confirmReveal = s.browserConfirmReveal
+    }
+    if (browser.value) draft.browserEnabled = browser.value.enabled
+    const d = dav.value
+    if (d) {
+      draft.dav.enabled = d.enabled
+      draft.dav.url = d.url
+      draft.dav.username = d.username
+      // 密码不回填：留空 = 不改；明文也不该在界面里循环复制
+      draft.dav.password = ''
+      draft.dav.remoteDir = d.remoteDir
+      draft.dav.autoUpload = d.autoUpload
+      draft.dav.intervalMs = d.intervalMs
+      draft.dav.allowSelfSigned = d.allowSelfSigned
+    }
+  }
+
+  const davDirty = computed(() => {
+    const d = dav.value
+    if (!d) return false
+    const x = draft.dav
+    return (
+      x.enabled !== d.enabled ||
+      x.url.trim() !== d.url ||
+      x.username.trim() !== d.username ||
+      x.remoteDir.trim() !== d.remoteDir ||
+      x.autoUpload !== d.autoUpload ||
+      x.intervalMs !== d.intervalMs ||
+      x.allowSelfSigned !== d.allowSelfSigned ||
+      x.password.length > 0
+    )
+  })
+
+  /** 有未保存的改动（驱动「保存」按钮与提示） */
+  const dirty = computed(() => {
+    const s = settings.value
+    if (!s) return davDirty.value
+    const base =
+      draft.idleTimeoutMs !== s.idleTimeoutMs ||
+      draft.closeToTray !== s.closeToTray ||
+      draft.language !== s.language ||
+      draft.globalShortcut !== s.globalShortcut ||
+      draft.updateEnabled !== s.updateEnabled ||
+      draft.confirmReveal !== s.browserConfirmReveal ||
+      (browser.value ? draft.browserEnabled !== browser.value.enabled : false)
+    return base || davDirty.value
+  })
+
+  const saving = ref(false)
+
+  /** 只提交真正改过的字段：全量 patch 会顺带清掉主进程里的一次性状态（如更新失败原因） */
+  function basePatch(): SettingsPatch {
+    const s = settings.value
+    const p: SettingsPatch = {}
+    if (!s) return p
+    if (draft.idleTimeoutMs !== s.idleTimeoutMs) p.idleTimeoutMs = draft.idleTimeoutMs
+    if (draft.closeToTray !== s.closeToTray) p.closeToTray = draft.closeToTray
+    if (draft.language !== s.language) p.language = draft.language
+    if (draft.globalShortcut !== s.globalShortcut) p.globalShortcut = draft.globalShortcut
+    if (draft.updateEnabled !== s.updateEnabled) p.updateEnabled = draft.updateEnabled
+    if (draft.confirmReveal !== s.browserConfirmReveal) p.browserConfirmReveal = draft.confirmReveal
+    return p
+  }
+
+  /**
+   * 保存整页设置。顺序有讲究：
+   *   1. 普通设置（语言在这里生效，返回的 resolvedLanguage 立刻驱动界面）；
+   *   2. 浏览器桥启停（会真的拉起/关闭本地服务）；
+   *   3. WebDAV（有改动才写，避免无谓地重建定时器、发请求）。
+   */
+  async function saveAll(): Promise<void> {
+    if (saving.value) return
+    if (draft.dav.enabled && !draft.dav.url.trim()) {
+      ui.flash(t('settings.davNeedUrl'))
+      return
+    }
+    saving.value = true
+    try {
+      const patch = basePatch()
+      if (Object.keys(patch).length > 0) {
+        const next = await window.api.vault.patchSettings(patch)
+        settings.value = next
+        setLang(next.resolvedLanguage)
+        // 全局快捷键可能被别的程序占用：主进程会回写 false，这里必须说一声，否则像是没生效
+        if (patch.globalShortcut === true && !next.globalShortcut) {
+          ui.flash(t('settingsStore.shortcutFailed'))
+        }
+      }
+
+      if (browser.value && draft.browserEnabled !== browser.value.enabled) {
+        browser.value = await window.api.vault.setBrowserEnabled(draft.browserEnabled)
+        if (draft.browserEnabled && browser.value && !browser.value.running) {
+          ui.flash(browser.value.message ?? t('settingsStore.bridgeStartFailed'))
+        }
+      }
+
+      if (davDirty.value) {
+        const davPatch: WebDavPatch = {
+          enabled: draft.dav.enabled,
+          url: draft.dav.url.trim(),
+          username: draft.dav.username.trim(),
+          remoteDir: draft.dav.remoteDir.trim() || '/kpvault',
+          autoUpload: draft.dav.autoUpload,
+          intervalMs: draft.dav.intervalMs,
+          allowSelfSigned: draft.dav.allowSelfSigned,
+        }
+        // 密码留空 = 不改（和以前的语义一致）
+        if (draft.dav.password) davPatch.password = draft.dav.password
+        const r = await window.api.vault.patchWebdav(davPatch)
+        dav.value = r.state
+      }
+
+      fillDraft()
+      ui.flash(t('settingsStore.saved'))
+    } catch (err) {
+      ui.flash(err instanceof Error ? err.message : t('settingsStore.saveFailed'))
+    } finally {
+      saving.value = false
+    }
+  }
+
+  // ---------------- WebDAV 动作 ----------------
 
   function setDav(s: WebDavSettings): void {
     dav.value = s
@@ -37,28 +205,17 @@ export const useSettingsStore = defineStore('settings', () => {
     try {
       const r = await window.api.vault.webdavState()
       dav.value = r.state
-      // 老配置可能"已启用但地址为空"（旧版允许不填地址就勾启用）。现在地址是下拉框，
-      // 界面会显示坚果云 —— 把配置补齐，免得显示值与实际值不一致、点测试连接却报没地址。
-      if (r.state.enabled && !r.state.url) void patchDav({ url: DEFAULT_DAV_URL })
     } catch {
       /* 状态读不到不影响其它设置 */
     }
   }
 
-  async function patchDav(patch: WebDavPatch): Promise<void> {
-    try {
-      const r = await window.api.vault.patchWebdav(patch)
-      dav.value = r.state
-    } catch (err) {
-      ui.flash(err instanceof Error ? err.message : t('settingsStore.davSaveFailed'))
-    }
-  }
-
-  async function testDav(): Promise<void> {
+  /** 试连：优先用设置页里**还没保存**的值（首次配置时配置里连地址都没有），不落盘 */
+  async function testDav(patch?: WebDavPatch): Promise<void> {
     davBusy.value = true
     davMessage.value = ''
     try {
-      const r = await window.api.vault.testWebdav()
+      const r = await window.api.vault.testWebdav(patch)
       davMessage.value = r.ok ? t('settingsStore.testOk') : r.message
     } catch (err) {
       davMessage.value = err instanceof Error ? err.message : t('settingsStore.testFailed')
@@ -82,49 +239,7 @@ export const useSettingsStore = defineStore('settings', () => {
     }
   }
 
-  function onDavEnabled(e: Event): void {
-    const enabled = (e.target as HTMLInputElement).checked
-    // 下拉框只提供预设，启用时把地址一并补上 —— 否则会出现"界面显示坚果云、配置里 url 是空"
-    const patch: WebDavPatch = { enabled }
-    if (enabled && !dav.value?.url) patch.url = DEFAULT_DAV_URL
-    void patchDav(patch)
-  }
-
-  function onDavAutoUpload(e: Event): void {
-    void patchDav({ autoUpload: (e.target as HTMLInputElement).checked })
-  }
-
-  /** 服务商下拉框：值就是写进配置的地址 */
-  function onDavUrl(e: Event): void {
-    const value = (e.target as HTMLSelectElement).value.trim()
-    if (!value) return
-    void patchDav({ url: value })
-  }
-
-  function onDavUser(e: Event): void {
-    void patchDav({ username: (e.target as HTMLInputElement).value })
-  }
-
-  function onDavDir(e: Event): void {
-    void patchDav({ remoteDir: (e.target as HTMLInputElement).value })
-  }
-
-  /** 密码输入框：留空不改，提交后立刻清空输入框（明文不在 DOM 里多留） */
-  function onDavPassword(e: Event): void {
-    const el = e.target as HTMLInputElement
-    const value = el.value
-    el.value = ''
-    if (value) void patchDav({ password: value })
-  }
-
-  function onDavInterval(e: Event): void {
-    const sec = Number((e.target as HTMLSelectElement).value)
-    if (Number.isFinite(sec)) void patchDav({ intervalMs: sec * 1000 })
-  }
-
-  // ---- 更新（L1） ----
-  const update = ref<UpdateState>({ enabled: false, currentVersion: '', status: 'disabled' })
-  const updateOpen = ref(false)
+  // ---------------- 面板装载 ----------------
 
   async function load(): Promise<void> {
     try {
@@ -133,6 +248,7 @@ export const useSettingsStore = defineStore('settings', () => {
       setLang(settings.value.resolvedLanguage)
       browser.value = await window.api.vault.browserState()
       dav.value = settings.value.webdav
+      fillDraft()
     } catch (err) {
       ui.flash(err instanceof Error ? err.message : t('settingsStore.readFailed'))
     }
@@ -147,77 +263,11 @@ export const useSettingsStore = defineStore('settings', () => {
     await load()
   }
 
-  async function apply(patch: SettingsPatch): Promise<void> {
-    try {
-      settings.value = await window.api.vault.patchSettings(patch)
-      setLang(settings.value.resolvedLanguage)
-    } catch (err) {
-      ui.flash(err instanceof Error ? err.message : t('settingsStore.saveFailed'))
-    }
-  }
-
-  /** 界面语言：主进程先切，返回值里的 resolvedLanguage 再驱动渲染层（同一次 IPC 内完成） */
-  function onLanguageChange(e: Event): void {
-    const value = (e.target as HTMLSelectElement).value
-    if (value === 'auto' || value === 'zh' || value === 'en') void apply({ language: value })
-  }
-
-  function onIdleChange(e: Event): void {
-    const v = Number((e.target as HTMLSelectElement).value)
-    void apply({ idleTimeoutMs: v })
-  }
-
-  function onCloseChange(e: Event): void {
-    void apply({ closeToTray: (e.target as HTMLSelectElement).value === 'tray' })
-  }
-
-  function onGlobalShortcutChange(e: Event): void {
-    void apply({ globalShortcut: (e.target as HTMLInputElement).checked })
-  }
-
-  function onUpdateEnabledChange(e: Event): void {
-    void apply({ updateEnabled: (e.target as HTMLInputElement).checked })
-  }
-
-  /** 填充前是否在应用内确认（默认关闭 = 直接放行，§4.8 v1.22） */
-  function onConfirmRevealChange(e: Event): void {
-    void apply({ browserConfirmReveal: (e.target as HTMLInputElement).checked })
-  }
-
-  async function onBrowserToggle(e: Event): Promise<void> {
-    const on = (e.target as HTMLInputElement).checked
-    try {
-      browser.value = await window.api.vault.setBrowserEnabled(on)
-      if (on && browser.value && !browser.value.running) {
-        ui.flash(browser.value.message ?? t('settingsStore.bridgeStartFailed'))
-      }
-    } catch (err) {
-      ui.flash(err instanceof Error ? err.message : t('settingsStore.toggleFailed'))
-    }
-  }
+  // ---------------- 浏览器填充的动作 ----------------
 
   async function regenBrowserToken(): Promise<void> {
     browser.value = await window.api.vault.regenerateBrowserToken()
     ui.flash(t('settingsStore.tokenRegenerated'))
-  }
-
-  /**
-   * 改主密码。
-   * 成功后主进程已经把会话密钥换成新的，界面不需要重新解锁；条目列表由 `vault:entriesChanged`
-   * 推送刷新（runWrite 会推一次），所以这里只负责报结果。
-   */
-  async function changeMasterPassword(oldPassword: string, newPassword: string): Promise<{ ok: boolean; message?: string }> {
-    let result: { ok: boolean; message?: string } = { ok: false, message: t('settingsStore.notDone') }
-    await ui.runAction('changePassword', t('settingsStore.reencrypting'), async () => {
-      const r = await window.api.vault.changeMasterPassword({ oldPassword, newPassword })
-      if (!r.ok) {
-        result = { ok: false, message: r.message ?? t('settingsStore.changeFailed') }
-        return
-      }
-      result = { ok: true }
-      ui.flash(t('settingsStore.changed'))
-    })
-    return result
   }
 
   async function copyBrowserToken(): Promise<void> {
@@ -238,6 +288,29 @@ export const useSettingsStore = defineStore('settings', () => {
   function openExtensionFolder(): void {
     void window.api.vault.openExtensionFolder()
   }
+
+  // ---------------- 主密码 ----------------
+
+  /**
+   * 改主密码。
+   * 成功后主进程已经把会话密钥换成新的，界面不需要重新解锁；条目列表由 `vault:entriesChanged`
+   * 推送刷新（runWrite 会推一次），所以这里只负责报结果。
+   */
+  async function changeMasterPassword(oldPassword: string, newPassword: string): Promise<{ ok: boolean; message?: string }> {
+    let result: { ok: boolean; message?: string } = { ok: false, message: t('settingsStore.notDone') }
+    await ui.runAction('changePassword', t('settingsStore.reencrypting'), async () => {
+      const r = await window.api.vault.changeMasterPassword({ oldPassword, newPassword })
+      if (!r.ok) {
+        result = { ok: false, message: r.message ?? t('settingsStore.changeFailed') }
+        return
+      }
+      result = { ok: true }
+      ui.flash(t('settingsStore.changed'))
+    })
+    return result
+  }
+
+  // ---------------- 更新 ----------------
 
   async function refreshUpdateState(): Promise<void> {
     try {
@@ -287,31 +360,21 @@ export const useSettingsStore = defineStore('settings', () => {
     browser,
     update,
     updateOpen,
+    draft,
+    dirty,
+    davDirty,
+    saving,
+    fillDraft,
+    saveAll,
     load,
     openPanel,
-    apply,
-    onIdleChange,
-    onCloseChange,
-    onLanguageChange,
-    onGlobalShortcutChange,
-    onUpdateEnabledChange,
-    onConfirmRevealChange,
     dav,
     davBusy,
     davMessage,
     setDav,
     loadDav,
-    patchDav,
     testDav,
     syncDav,
-    onDavEnabled,
-    onDavAutoUpload,
-    onDavUrl,
-    onDavUser,
-    onDavDir,
-    onDavPassword,
-    onDavInterval,
-    onBrowserToggle,
     regenBrowserToken,
     changeMasterPassword,
     copyBrowserToken,

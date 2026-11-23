@@ -59,6 +59,12 @@ export interface AppConfig {
     remoteDir: string
     /** 写库成功后自动上传 */
     autoUpload: boolean
+    /**
+     * 允许自签 / 不受信任的 HTTPS 证书（v0.4.1）。
+     * 家用 NAS（群晖 5006、飞牛 5006、自建 Nextcloud）默认就是自签证书，
+     * 不开这一项连不上；开了等于放弃对中间人的校验，所以默认 false 且要在界面上明示。
+     */
+    allowSelfSigned: boolean
     /** 定时检查远端的间隔 */
     intervalMs: number
   }
@@ -96,6 +102,7 @@ const DEFAULTS: AppConfig = {
     passwordPlain: false,
     remoteDir: '/kpvault',
     autoUpload: true,
+    allowSelfSigned: false,
     intervalMs: 60_000,
   },
 }

@@ -94,6 +94,8 @@ export const useSessionStore = defineStore('session', () => {
   const davRestoreUser = ref('')
   const davRestorePassword = ref('')
   const davRestoreError = ref('')
+  /** 新设备恢复时的自签证书开关（家用 NAS 几乎必备，默认关，用户在恢复面板里勾） */
+  const davRestoreSelfSigned = ref(false)
 
   /**
    * 把远端主库拉到固定位置，然后交给首屏的解锁段。
@@ -117,7 +119,13 @@ export const useSessionStore = defineStore('session', () => {
       // 下载要走网络 + 可能几十 MB，必须有可见的进度反馈（§10.5.6）
       await ui.runAction('davRestore', t('session.davProgress'), async () => {
         // 先落配置（后续自动同步要用），再下载
-        await window.api.vault.patchWebdav({ enabled: true, url, username: user, password })
+        await window.api.vault.patchWebdav({
+          enabled: true,
+          url,
+          username: user,
+          password,
+          allowSelfSigned: davRestoreSelfSigned.value,
+        })
         const r = await window.api.vault.downloadVaultFromWebdav()
         if (!r.ok) {
           davRestoreError.value = r.message || t('session.downloadFailed')
@@ -266,6 +274,7 @@ export const useSessionStore = defineStore('session', () => {
     davRestoreUser,
     davRestorePassword,
     davRestoreError,
+    davRestoreSelfSigned,
     restoreFromWebdav,
     pickCliDirectory,
     pickCliExe,

@@ -193,6 +193,8 @@ export const main = {
 
   // ---- WebDAV 客户端（sync/webdav.ts） ----
   'davMsg.timeout': 'WebDAV 请求超时',
+  'davMsg.dirHint': '（远端目录可能建不出来：NAS 的根是「共享文件夹列表」，请把远端目录填到已共享的文件夹内，如 /个人文件/kpvault）',
+  'davMsg.certUntrusted': '服务器的 HTTPS 证书不受信任（自签证书很常见）。确认是你自己的服务器后，打开「允许自签证书」再试',
   'davMsg.propfindFailed': 'PROPFIND 失败：HTTP {status}',
   'davMsg.mkcolFailed': 'MKCOL 失败：HTTP {status}',
   'davMsg.downloadHttp': '下载失败：HTTP {status}',
