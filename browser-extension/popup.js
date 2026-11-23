@@ -10,6 +10,9 @@ const DEFAULTS = { port: 47823, token: '', cache: null, favs: [], recent: [] }
 const MAX_RENDER = 300
 const MAX_RECENT = 30
 
+/** 静态文案（popup.html 里的 data-i18n）在启动时统一换掉 */
+KP_APPLY_I18N()
+
 /** 缓存与偏好（收藏/最近） */
 const store = { cache: null, favs: [], recent: [] }
 /**
@@ -48,7 +51,7 @@ function getConfig() {
  */
 async function bringUp(hint, { manual = false } = {}) {
   showError('')
-  setStatus('KPVault 没在运行，正在启动…（若浏览器弹出确认框，请点「打开」）')
+  setStatus(KP_T('pop.launching'))
   // manual：弹窗里的「启动 KPVault」按钮，无视 autoLaunch 开关
   let r = null
   try {
@@ -59,7 +62,7 @@ async function bringUp(hint, { manual = false } = {}) {
     return { ok: false, code: 'POPUP_CLOSED' }
   }
   if (!r?.ok) {
-    setStatus('未能启动 KPVault', 'err')
+    setStatus(KP_T('pop.launchFailed'), 'err')
     showError(r?.message || '')
     return { ok: false }
   }
@@ -177,27 +180,27 @@ async function loadStore() {
 function emptyCacheHint() {
   const buried = (store.cache && store.cache.buriedCount) || 0
   if (buried > 0) {
-    return `库里有 ${buried} 条在「回收站」里，KPVault 与扩展都不显示回收站条目。在 KeePassXC 里把它们移出回收站即可`
+    return KP_T('pop.buried', { n: buried })
   }
-  return '缓存是空的。如果库里还有条目：打开 KPVault 解锁，再点下方「刷新列表」。'
+  return KP_T('pop.emptyCache')
 }
 
 function textForEmpty() {
-  if (view.query.trim()) return '没有匹配的条目'
+  if (view.query.trim()) return KP_T('pop.emptyNoMatch')
   if (view.tab === 'matched') {
-    if (!view.host) return '当前页面不是普通网页'
+    if (!view.host) return KP_T('pop.emptyNotWeb')
     const all = (store.cache && store.cache.entries) || []
     const withHost = all.filter((e) => e.h).length
     // 缓存一条都没有：别拿"这个站点没有匹配"糊弄人，那会让人以为匹配坏了
     if (all.length === 0) return emptyCacheHint()
     // 全库都没网址 → 不是"这个站点没有"，是数据缺 URL，得说清楚
     if (withHost === 0) {
-      return '库里的条目都没有填「网址」，所以无法按域名匹配。在 KeePassXC 里给条目补上 URL 即可'
+      return KP_T('pop.emptyNoUrl')
     }
-    return '这个站点没有匹配的条目'
+    return KP_T('pop.emptySite')
   }
-  if (view.tab === 'fav') return '还没有收藏（点条目左侧的 ★）'
-  if (view.tab === 'recent') return '还没有使用记录'
+  if (view.tab === 'fav') return KP_T('pop.emptyFav')
+  if (view.tab === 'recent') return KP_T('pop.emptyRecent')
   return emptyCacheHint()
 }
 
@@ -246,7 +249,7 @@ function itemRow(e) {
   const star = document.createElement('button')
   star.className = 'star' + (starred ? ' on' : '')
   star.textContent = '★'
-  star.title = starred ? '取消收藏' : '收藏'
+  star.title = starred ? KP_T('pop.unstar') : KP_T('pop.star')
   star.addEventListener('click', (ev) => {
     ev.stopPropagation()
     void toggleFav(e.p)
@@ -256,10 +259,10 @@ function itemRow(e) {
   body.className = 'body'
   const name = document.createElement('div')
   name.className = 'name'
-  name.textContent = e.t || '(无标题)'
+  name.textContent = e.t || KP_T('pop.untitled')
   const sub = document.createElement('div')
   sub.className = 'sub'
-  sub.textContent = [e.u, e.h].filter(Boolean).join(' · ') || '(无用户名)'
+  sub.textContent = [e.u, e.h].filter(Boolean).join(' · ') || KP_T('pop.noUsername')
   body.append(name, sub)
   body.addEventListener('click', () => void fillEntry(e))
 
@@ -280,8 +283,8 @@ function itemRow(e) {
     return b
   }
   acts.append(
-    act('username', '账号', '复制账号'),
-    act('password', '密码', '复制密码（复制后 25 秒自动清除）'),
+    act('username', KP_T('pop.fieldUsername'), KP_T('pop.copyUsername')),
+    act('password', KP_T('pop.fieldPassword'), KP_T('pop.copyPassword')),
   )
 
   row.append(star, body, acts)
@@ -291,12 +294,12 @@ function itemRow(e) {
 function renderMeta() {
   const el = $('cacheMeta')
   if (!store.cache) {
-    el.textContent = view.locked ? '已锁定 · 尚未缓存任何条目' : '尚未缓存任何条目'
+    el.textContent = view.locked ? KP_T('pop.lockedNoCache') : KP_T('pop.noCache')
     return
   }
   const when = new Date(store.cache.syncedAt).toLocaleString()
-  const lock = view.locked ? '已锁定 · ' : ''
-  el.textContent = `${lock}缓存 ${store.cache.entries.length} 条 · 更新于 ${when}`
+  const lock = view.locked ? KP_T('pop.lockedPrefix') : ''
+  el.textContent = lock + KP_T('pop.cacheMeta', { n: store.cache.entries.length, when })
 }
 
 function render() {
@@ -316,7 +319,7 @@ function render() {
   box.textContent = ''
 
   if (!store.cache) {
-    box.appendChild(emptyBox('还没有缓存：打开 KPVault 解锁后，点下方「刷新列表」同步。'))
+    box.appendChild(emptyBox(KP_T('pop.noCacheHint')))
     renderMeta()
     return
   }
@@ -334,7 +337,7 @@ function render() {
   let lastGroup = null
   for (const e of shown) {
     if (grouped) {
-      const g = e.g || '（未分组）'
+      const g = e.g || KP_T('pop.ungrouped')
       if (g !== lastGroup) {
         box.appendChild(groupHead(g))
         lastGroup = g
@@ -343,7 +346,7 @@ function render() {
     box.appendChild(itemRow(e))
   }
   if (entries.length > shown.length) {
-    box.appendChild(emptyBox(`还有 ${entries.length - shown.length} 条，用搜索缩小范围`))
+    box.appendChild(emptyBox(KP_T('pop.moreHidden', { n: entries.length - shown.length })))
   }
   renderMeta()
 }
@@ -357,7 +360,7 @@ function pageLabel(url) {
     const host = u.host || u.href
     return /^https?:$/.test(u.protocol) ? host : `${u.protocol}//${host}`
   } catch {
-    return url || '未知页面'
+    return url || KP_T('pop.unknownPage')
   }
 }
 
@@ -374,7 +377,7 @@ async function fillEntry(e, opts = {}) {
     tab = null
   }
   if (!tab?.id) {
-    showError('没有取到当前标签页，关掉弹窗重开一次')
+    showError(KP_T('pop.noTab'))
     return
   }
 
@@ -387,7 +390,7 @@ async function fillEntry(e, opts = {}) {
 
   if (!/^https?:/i.test(url)) {
     // chrome:// 、edge:// 、about: 、以及未勾选「允许访问文件网址」时的 file://
-    showError(`当前页不是普通网页（${pageLabel(url)}），无法填充。请到登录页再用`)
+    showError(KP_T('pop.notWeb', { page: pageLabel(url) }))
     return
   }
 
@@ -396,15 +399,15 @@ async function fillEntry(e, opts = {}) {
   try {
     probe = await chrome.tabs.sendMessage(tab.id, { scope: 'kpvault-page', action: 'probe' })
   } catch {
-    showError(`页面脚本没连上（${pageLabel(url)}）：刷新这个页面后重试`)
+    showError(KP_T('pop.scriptUnreachable', { page: pageLabel(url) }))
     return
   }
   if (!probe?.ok) {
-    showError('页面脚本无响应，刷新这个页面后重试')
+    showError(KP_T('pop.scriptNoReply'))
     return
   }
   if (!probe.hasPassword) {
-    showError(`这个页面没有可填的密码框（${pageLabel(url)}）`)
+    showError(KP_T('pop.noPasswordField', { page: pageLabel(url) }))
     return
   }
 
@@ -415,18 +418,18 @@ async function fillEntry(e, opts = {}) {
       pendingEntry = e
       view.locked = true
       showUnlockView(true, {
-        hint: `解锁后自动填入「${e.t || '该账号'}」`,
+        hint: KP_T('pop.unlockToFill', { title: e.t || KP_T('pop.accountFallback') }),
         allowCancel: Boolean(store.cache),
       })
       return
     }
     if (r?.code === 'OFFLINE') {
       if (opts.retried) {
-        showError(r.message || '连不上本机应用')
+        showError(r.message || KP_T('pop.appUnreachable'))
         return
       }
       pendingEntry = e
-      const b = await bringUp(`解锁后自动填入「${e.t || '该账号'}」`)
+      const b = await bringUp(KP_T('pop.unlockToFill', { title: e.t || KP_T('pop.accountFallback') }))
       if (!b.ok) {
         pendingEntry = null
         return
@@ -436,7 +439,7 @@ async function fillEntry(e, opts = {}) {
       pendingEntry = null
       return fillEntry(e, { retried: true })
     }
-    showError(r?.message || '获取密码失败')
+    showError(r?.message || KP_T('pop.getPasswordFailed'))
     return
   }
 
@@ -448,11 +451,11 @@ async function fillEntry(e, opts = {}) {
       payload: { username: r.username || e.u, password: r.password },
     })
   } catch {
-    showError('往页面填的时候连接断了：刷新页面后重试')
+    showError(KP_T('pop.fillBroken'))
     return
   }
   if (!res?.ok) {
-    showError(res?.message || '填充失败')
+    showError(res?.message || KP_T('pop.fillFailed'))
     return
   }
   await pushRecent(e.p)
@@ -471,7 +474,7 @@ async function copyField(e, field, btn = null, opts = {}) {
   const r = await rpc('copy', { path: e.p, field, url: view.url })
 
   if (r?.ok) {
-    const label = field === 'password' ? '密码' : '账号'
+    const label = field === 'password' ? KP_T('pop.fieldPassword') : KP_T('pop.fieldUsername')
     if (btn) {
       btn.classList.add('ok')
       btn.textContent = '✓'
@@ -480,7 +483,7 @@ async function copyField(e, field, btn = null, opts = {}) {
         btn.textContent = label
       }, 1200)
     }
-    setStatus(field === 'password' ? '已复制密码 · 25 秒后自动清除' : '已复制账号', 'ok')
+    setStatus(field === 'password' ? KP_T('pop.copiedPassword') : KP_T('pop.copiedUsername'), 'ok')
     await pushRecent(e.p)
     return
   }
@@ -490,7 +493,7 @@ async function copyField(e, field, btn = null, opts = {}) {
     pendingCopy = { e, field }
     view.locked = true
     showUnlockView(true, {
-      hint: `解锁后自动复制${field === 'password' ? '密码' : '账号'}`,
+      hint: KP_T('pop.unlockToCopy', { field: label }),
       allowCancel: Boolean(store.cache),
     })
     return
@@ -498,11 +501,11 @@ async function copyField(e, field, btn = null, opts = {}) {
 
   if (r?.code === 'OFFLINE') {
     if (opts.retried) {
-      showError(r.message || '连不上本机应用')
+      showError(r.message || KP_T('pop.appUnreachable'))
       return
     }
     pendingCopy = { e, field }
-    const b = await bringUp(`解锁后自动复制${field === 'password' ? '密码' : '账号'}`)
+    const b = await bringUp(KP_T('pop.unlockToCopy', { field: label }))
     if (!b.ok) {
       pendingCopy = null
       return
@@ -513,11 +516,11 @@ async function copyField(e, field, btn = null, opts = {}) {
   }
 
   if (r?.code === 'EMPTY') {
-    showError(r.message || `这个条目没有${field === 'password' ? '密码' : '用户名'}`)
+    showError(r.message || KP_T('pop.entryNoField', { field: label }))
     return
   }
 
-  showError(r?.message || '复制失败')
+  showError(r?.message || KP_T('pop.copyFailed'))
 }
 
 async function toggleFav(path) {
@@ -556,19 +559,19 @@ async function doSync(force, { autoUnlockView = true } = {}) {
     const allBuried = r.count === 0 && buried > 0
     setStatus(
       r.stale
-        ? `已连接 KPVault · ${r.count} 条（应用索引还在重建，先显示上次缓存；稍后再点「刷新列表」）`
+        ? KP_T('pop.connectedBuilding', { n: r.count })
         : allBuried
-          ? `已连接 · 0 条可见（另有 ${buried} 条在回收站，KPVault 不显示回收站条目）`
+          ? KP_T('pop.connectedZero', { n: buried })
           : r.cached
-            ? `已连接 KPVault · ${r.count} 条（缓存最新）`
-            : `已同步 ${r.count} 条`,
+            ? KP_T('pop.connected', { n: r.count })
+            : KP_T('pop.synced', { n: r.count }),
       r.stale || allBuried ? 'err' : 'ok',
     )
     return
   }
 
   if (r?.code === 'BAD_TOKEN' || r?.code === 'NO_TOKEN') {
-    showPair(r.message || '令牌不匹配，请重新粘贴')
+    showPair(r.message || KP_T('pop.tokenMismatch'))
     return
   }
 
@@ -578,13 +581,13 @@ async function doSync(force, { autoUnlockView = true } = {}) {
 
   if (r?.code === 'LOCKED') {
     render()
-    setStatus('已连接 · 密码库已锁定（列表来自缓存，填充前需解锁）')
+    setStatus(KP_T('pop.connectedLocked'))
 
     // 三种情况需要立刻要主密码：手动刷新、首次没有缓存、点条目被拦下。
     // 单纯浏览已有缓存时不该打断，所以这里只在前两种自动弹。
     if (autoUnlockView && (force || !store.cache)) {
       showUnlockView(true, {
-        hint: store.cache ? '解锁后拉取最新账号列表' : '首次使用：解锁后拉取账号列表',
+        hint: store.cache ? KP_T('pop.unlockToPullNew') : KP_T('pop.unlockToPullFirst'),
         allowCancel: Boolean(store.cache),
       })
     }
@@ -595,13 +598,13 @@ async function doSync(force, { autoUnlockView = true } = {}) {
   // 端口自动修正成功说明应用其实在跑，这时该点「刷新列表」而不是再拉起一个进程
   if (r?.portFixed) {
     $('port').value = String(r.portFixed)
-    setStatus(`端口已自动修正为 ${r.portFixed} · 点「刷新列表」连接`, 'err')
+    setStatus(KP_T('pop.portFixed', { port: r.portFixed }), 'err')
   } else {
     const { autoLaunch } = await getConfig()
     setStatus(
       autoLaunch
-        ? '未连接 KPVault · 列表来自缓存（点条目或下方按钮会启动应用）'
-        : '未连接 KPVault · 列表来自缓存（点下方按钮启动应用）',
+        ? KP_T('pop.offlineCachedTap')
+        : KP_T('pop.offlineCached'),
       'err',
     )
   }
@@ -634,7 +637,7 @@ async function init() {
 
   if (!token) {
     $('pair').classList.remove('hidden')
-    setStatus('还没有配对')
+    setStatus(KP_T('pop.notPaired'))
     return
   }
 
@@ -648,11 +651,11 @@ $('saveToken').addEventListener('click', async () => {
   const token = $('token').value.replace(/\s+/g, '')
   const port = Number($('port').value.trim()) || 47823
   if (!token) {
-    showError('请粘贴令牌')
+    showError(KP_T('pop.pasteToken'))
     return
   }
   if (token.length !== 64) {
-    showError(`令牌应是 64 个字符，当前 ${token.length} 个——可能没复制完整`)
+    showError(KP_T('pop.tokenLength', { n: token.length }))
     return
   }
   await chrome.storage.local.set({ token, port })
@@ -661,7 +664,7 @@ $('saveToken').addEventListener('click', async () => {
 
 $('repair').addEventListener('click', () => {
   $('token').value = ''
-  showPair('重新粘贴令牌。可在 KPVault「设置 → 浏览器填充」里点「复制」。', true)
+  showPair(KP_T('pop.repasteHint'), true)
 })
 
 $('cancelPair').addEventListener('click', () => void init())
@@ -683,7 +686,7 @@ $('launch').addEventListener('click', async () => {
   const b = await bringUp('', { manual: true })
   btn.disabled = false
   if (!b.ok) return
-  setStatus('KPVault 已启动', 'ok')
+  setStatus(KP_T('pop.started'), 'ok')
   if (!b.locked) await doSync(true)
 })
 
@@ -700,7 +703,7 @@ $('savePage').addEventListener('click', async () => {
     .then((list) => list[0])
     .catch(() => null)
   if (!tab?.id) {
-    showError('没有取到当前标签页')
+    showError(KP_T('pop.noTabShort'))
     return
   }
 
@@ -708,15 +711,15 @@ $('savePage').addEventListener('click', async () => {
   try {
     got = await chrome.tabs.sendMessage(tab.id, { scope: 'kpvault-page', action: 'collect' })
   } catch {
-    showError('页面脚本没连上：刷新这个页面后重试')
+    showError(KP_T('pop.scriptUnreachableShort'))
     return
   }
   if (!got?.ok) {
-    showError(got?.message || '读不到表单内容')
+    showError(got?.message || KP_T('pop.readFormFailed'))
     return
   }
   if (!got.password) {
-    showError('密码框是空的：先在页面里输入密码再点这里')
+    showError(KP_T('pop.passwordEmpty'))
     return
   }
 
@@ -738,7 +741,7 @@ $('savePage').addEventListener('click', async () => {
   const chk = await rpc('saveCheck', { url, username: got.username, password: got.password })
   if (chk?.ok && chk.exists) {
     if (chk.samePassword === true) {
-      setStatus('这个账号的密码和库里一致，无需保存', 'ok')
+      setStatus(KP_T('pop.samePassword'), 'ok')
       return
     }
     payload.path = chk.path || ''
@@ -756,25 +759,25 @@ async function savePageData(payload, opts = {}) {
   const r = await rpc('save', payload)
 
   if (r?.ok) {
-    setStatus(`已保存：${r.path}`, 'ok')
+    setStatus(KP_T('pop.saved', { path: r.path }), 'ok')
     await doSync(true, { autoUnlockView: false })
     return
   }
 
   if (r?.code === 'LOCKED') {
     pendingSavePage = payload
-    showUnlockView(true, { hint: '解锁后自动保存此页登录', allowCancel: Boolean(store.cache) })
+    showUnlockView(true, { hint: KP_T('pop.unlockToSave'), allowCancel: Boolean(store.cache) })
     return
   }
 
   if (r?.code === 'OFFLINE') {
     if (opts.retried) {
-      showError(r.message || '连不上本机应用')
+      showError(r.message || KP_T('pop.appUnreachable'))
       return
     }
     // 用户已经点了保存，值得等应用起来
     pendingSavePage = payload
-    const b = await bringUp('解锁后自动保存此页登录')
+    const b = await bringUp(KP_T('pop.unlockToSave'))
     if (!b.ok) {
       pendingSavePage = null
       return
@@ -784,7 +787,7 @@ async function savePageData(payload, opts = {}) {
     return savePageData(payload, { retried: true })
   }
 
-  showError(r?.message || '保存失败')
+  showError(r?.message || KP_T('pop.saveFailed'))
 }
 
 $('search').addEventListener('input', (e) => {

@@ -2,6 +2,7 @@
 import { useBackupStore } from '../stores/backup'
 import { useSessionStore } from '../stores/session'
 import { useUiStore } from '../stores/ui'
+import { t } from '../i18n'
 import { fmtSize, fmtTime, reasonLabel } from '../utils/format'
 
 const ui = useUiStore()
@@ -12,30 +13,28 @@ const backup = useBackupStore()
 <template>
   <div class="backup-panel">
     <div class="backup-head">
-      <h2>备份</h2>
+      <h2>{{ t('backup.title') }}</h2>
       <div class="row tight">
         <button class="primary" :disabled="ui.busy" @click="backup.backupNow">
           <span v-if="ui.action === 'backup'" class="spinner xs" />
-          立即备份
+          {{ t('backup.now') }}
         </button>
         <button :disabled="ui.busy" @click="backup.checkBackup">
           <span v-if="ui.action === 'check'" class="spinner xs" />
-          抽检一份
+          {{ t('backup.checkOne') }}
         </button>
-        <button :disabled="ui.busy" @click="backup.openFolder">打开目录</button>
-        <button @click="backup.open = false">关闭</button>
+        <button :disabled="ui.busy" @click="backup.openFolder">{{ t('backup.openFolder') }}</button>
+        <button @click="backup.open = false">{{ t('backup.close') }}</button>
       </div>
     </div>
 
     <p class="hint">
-      每次写入前自动备份，保留最近 20 份；手动备份不会被自动清理。
-      恢复前会<strong>先校验该备份能解密</strong>，并把当前库另存一份（恢复本身也可回退）。
-      应用每 7 天会自动随机抽检一份，失败会在主界面常驻提示。
+      {{ t('backup.hint') }}
     </p>
 
     <p v-if="backup.error" class="err">{{ backup.error }}</p>
     <p v-if="backup.backups.length === 0" class="muted">
-      还没有备份。第一次写入或点「立即备份」后会出现在这里。
+      {{ t('backup.empty') }}
     </p>
 
     <div
@@ -51,7 +50,7 @@ const backup = useBackupStore()
       </div>
       <button class="mini" :disabled="ui.busy" @click="backup.restore(b.id)">
         <span v-if="ui.action === 'restore'" class="spinner xs" />
-        {{ backup.confirmRestore === b.id ? '再点一次确认恢复' : '恢复' }}
+        {{ backup.confirmRestore === b.id ? t('backup.restoreConfirm') : t('backup.restore') }}
       </button>
     </div>
 

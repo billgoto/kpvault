@@ -3,6 +3,7 @@ import { defineStore } from 'pinia'
 import { DEFAULT_DAV_URL } from '../../../shared/dav'
 import { useEntryStore } from './entry'
 import { useUiStore } from './ui'
+import { t } from '../i18n'
 import type { BackupCheckState, CliStatus, UnlockResult, VaultTarget } from '../../../shared/types'
 
 /**
@@ -15,7 +16,7 @@ export const useSessionStore = defineStore('session', () => {
   const ui = useUiStore()
   const entry = useEntryStore()
 
-  const cli = ref<CliStatus>({ ok: false, reason: '正在探测…' })
+  const cli = ref<CliStatus>({ ok: false, reason: t('session.detectingCli') })
   const target = ref<VaultTarget>({ path: null, exists: false })
   const unlocked = ref(false)
 
@@ -30,9 +31,9 @@ export const useSessionStore = defineStore('session', () => {
   const strength = computed(() => {
     const n = password.value.length
     if (!n) return { text: '', level: 'none' as const }
-    if (n < 8) return { text: '太短（建议 ≥ 12 位，或 4 个词的口令）', level: 'bad' as const }
-    if (n < 12) return { text: '偏弱（建议 ≥ 12 位）', level: 'warn' as const }
-    return { text: '长度可以', level: 'good' as const }
+    if (n < 8) return { text: t('session.strengthShort'), level: 'bad' as const }
+    if (n < 12) return { text: t('session.strengthWeak'), level: 'warn' as const }
+    return { text: t('session.strengthOk'), level: 'good' as const }
   })
 
   /** 是否该走「进库」流程（首屏四段 vs 主界面） */
@@ -41,11 +42,11 @@ export const useSessionStore = defineStore('session', () => {
   async function detect(): Promise<void> {
     ui.error = ''
     try {
-      await ui.runAction('detect', '正在检测 keepassxc-cli…', async () => {
+      await ui.runAction('detect', t('session.detectProgress'), async () => {
         cli.value = await window.api.cli.detect()
       })
     } catch (err) {
-      ui.error = err instanceof Error ? err.message : '检测失败'
+      ui.error = err instanceof Error ? err.message : t('session.detectFailed')
     }
   }
 
@@ -56,29 +57,29 @@ export const useSessionStore = defineStore('session', () => {
   async function pickCliDirectory(): Promise<void> {
     ui.error = ''
     try {
-      await ui.runAction('pickCli', '正在选择目录…', async () => {
+      await ui.runAction('pickCli', t('session.pickDirProgress'), async () => {
         const r = await window.api.cli.pickDirectory()
         // 取消对话框不是错误：保持原 CLI 状态，也不写全局错误行（侧栏会挂它）
         if (r.canceled) return
         if (r.ok) cli.value = r
-        else ui.error = r.reason ?? '选择失败'
+        else ui.error = r.reason ?? t('session.pickFailed')
       })
     } catch (err) {
-      ui.error = err instanceof Error ? err.message : '选择失败'
+      ui.error = err instanceof Error ? err.message : t('session.pickFailed')
     }
   }
 
   async function pickCliExe(): Promise<void> {
     ui.error = ''
     try {
-      await ui.runAction('pickCli', '正在选择文件…', async () => {
+      await ui.runAction('pickCli', t('session.pickFileProgress'), async () => {
         const r = await window.api.cli.pickExe()
         if (r.canceled) return
         if (r.ok) cli.value = r
-        else ui.error = r.reason ?? '选择失败'
+        else ui.error = r.reason ?? t('session.pickFailed')
       })
     } catch (err) {
-      ui.error = err instanceof Error ? err.message : '选择失败'
+      ui.error = err instanceof Error ? err.message : t('session.pickFailed')
     }
   }
 
@@ -107,28 +108,28 @@ export const useSessionStore = defineStore('session', () => {
     const password = davRestorePassword.value
 
     if (!url || !user || !password) {
-      davRestoreError.value = '地址、用户名、应用密码都要填'
+      davRestoreError.value = t('session.davNeedAll')
       return
     }
 
     ui.error = ''
     try {
       // 下载要走网络 + 可能几十 MB，必须有可见的进度反馈（§10.5.6）
-      await ui.runAction('davRestore', '正在从 WebDAV 下载数据库…', async () => {
+      await ui.runAction('davRestore', t('session.davProgress'), async () => {
         // 先落配置（后续自动同步要用），再下载
         await window.api.vault.patchWebdav({ enabled: true, url, username: user, password })
         const r = await window.api.vault.downloadVaultFromWebdav()
         if (!r.ok) {
-          davRestoreError.value = r.message || '下载失败'
+          davRestoreError.value = r.message || t('session.downloadFailed')
           return
         }
         davRestorePassword.value = ''
         davRestoreOpen.value = false
         await refreshTarget()
-        ui.flash(`已下载 ${Math.round((r.size ?? 0) / 1024)} KB，请输入主密码解锁`)
+        ui.flash(t('session.downloaded', { kb: Math.round((r.size ?? 0) / 1024) }))
       })
     } catch (err) {
-      davRestoreError.value = err instanceof Error ? err.message : '下载失败'
+      davRestoreError.value = err instanceof Error ? err.message : t('session.downloadFailed')
     }
   }
 
@@ -145,30 +146,30 @@ export const useSessionStore = defineStore('session', () => {
       password.value = ''
       confirmPassword.value = ''
     } catch (err) {
-      ui.error = err instanceof Error ? err.message : '准备建库失败'
+      ui.error = err instanceof Error ? err.message : t('session.createPrepFailed')
     }
   }
 
   async function doCreate(): Promise<void> {
     if (!createPath.value) return
     if (password.value.length < 8) {
-      ui.error = '主密码至少 8 位（建议 ≥ 12 位或 4 个词的口令）'
+      ui.error = t('session.pwTooShort')
       return
     }
     if (password.value !== confirmPassword.value) {
-      ui.error = '两次输入不一致'
+      ui.error = t('session.pwMismatch')
       return
     }
 
     ui.error = ''
     kdfWarning.value = ''
     try {
-      await ui.runAction('create', '正在创建数据库（密钥派生约 1 秒）…', async () => {
+      await ui.runAction('create', t('session.creatingProgress'), async () => {
         const r = await window.api.vault.create({ path: createPath.value, password: password.value })
         password.value = ''
         confirmPassword.value = ''
         if (!r.ok) {
-          ui.error = r.message ?? '建库失败'
+          ui.error = r.message ?? t('session.createFailed')
           return
         }
         entry.setEntries(r.entries ?? [])
@@ -176,11 +177,11 @@ export const useSessionStore = defineStore('session', () => {
         createPath.value = ''
         await refreshTarget()
         if (r.kdf?.weak) {
-          kdfWarning.value = `KDF 强度偏低（${r.kdf.raw}）：CLI 只能生成 AES-KDF。需要更强可用 KeePassXC GUI 打开此库，把 KDF 改为 Argon2id（64MB+）。`
+          kdfWarning.value = t('session.kdfOnCreate', { raw: r.kdf.raw })
         }
       })
     } catch (err) {
-      ui.error = err instanceof Error ? err.message : '建库失败'
+      ui.error = err instanceof Error ? err.message : t('session.createFailed')
     }
   }
 
@@ -189,20 +190,20 @@ export const useSessionStore = defineStore('session', () => {
     ui.error = ''
     kdfWarning.value = ''
     try {
-      await ui.runAction('unlock', '正在解锁（解密 + 建立索引）…', async () => {
+      await ui.runAction('unlock', t('session.unlockProgress'), async () => {
         const r = await window.api.vault.unlock(password.value)
         password.value = '' // 无论成败立刻清掉明文（§8.3）
         if (!r.ok) {
-          ui.error = r.message ?? '解锁失败'
+          ui.error = r.message ?? t('session.unlockFailed')
           return
         }
         entry.setEntries(r.entries ?? [])
         unlocked.value = true
         backupAlarm.value = r.backupAlarm ?? null
-        if (r.kdf?.weak) kdfWarning.value = `KDF 强度偏低：${r.kdf.raw}（建议在 KeePassXC GUI 里改为 Argon2id）`
+        if (r.kdf?.weak) kdfWarning.value = t('session.kdfOnUnlock', { raw: r.kdf.raw })
       })
     } catch (err) {
-      ui.error = err instanceof Error ? err.message : '解锁失败'
+      ui.error = err instanceof Error ? err.message : t('session.unlockFailed')
     }
   }
 
@@ -224,7 +225,7 @@ export const useSessionStore = defineStore('session', () => {
     password.value = ''
     confirmPassword.value = ''
     createPath.value = ''
-    if (r.kdf?.weak) kdfWarning.value = `KDF 强度偏低：${r.kdf.raw}（建议在 KeePassXC GUI 里改为 Argon2id）`
+    if (r.kdf?.weak) kdfWarning.value = t('session.kdfOnUnlock', { raw: r.kdf.raw })
   }
 
   /** 锁定时必须清空内存视图，不能只盖一层遮罩（§3.2 / D5） */

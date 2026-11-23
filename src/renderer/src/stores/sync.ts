@@ -2,6 +2,7 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { useEntryStore } from './entry'
 import { useUiStore } from './ui'
+import { t } from '../i18n'
 import type { ConflictCopy, MergeReport, SyncState } from '../../../shared/types'
 
 /**
@@ -48,19 +49,19 @@ export const useSyncStore = defineStore('sync', () => {
   async function reloadExternal(): Promise<void> {
     ui.error = ''
     try {
-      await ui.runAction('reload', '正在载入外部变更（重建索引）…', async () => {
+      await ui.runAction('reload', t('syncStore.reloadProgress'), async () => {
         const r = await window.api.vault.reloadExternal()
         if (!r.ok) {
-          ui.error = r.message ?? '载入失败'
+          ui.error = r.message ?? t('syncStore.reloadFailed')
           return
         }
         entry.setEntries(r.entries ?? entry.entries)
         entry.resetView()
         await refresh()
-        ui.flash('已载入外部变更')
+        ui.flash(t('syncStore.reloaded'))
       })
     } catch (err) {
-      ui.error = err instanceof Error ? err.message : '载入失败'
+      ui.error = err instanceof Error ? err.message : t('syncStore.reloadFailed')
     }
   }
 
@@ -77,10 +78,10 @@ export const useSyncStore = defineStore('sync', () => {
     mergeError.value = ''
     mergeReport.value = null
     try {
-      await ui.runAction('merge', '正在合并冲突副本（合并前已备份）…', async () => {
+      await ui.runAction('merge', t('syncStore.mergeProgress'), async () => {
         const r = await window.api.vault.mergeConflict(c.path)
         if (!r.ok) {
-          mergeError.value = r.message ?? '合并失败'
+          mergeError.value = r.message ?? t('syncStore.mergeFailed')
           return
         }
         mergeReport.value = r
@@ -89,10 +90,10 @@ export const useSyncStore = defineStore('sync', () => {
         if (l.ok) entry.setEntries(l.entries ?? entry.entries)
         entry.resetView()
         await refresh()
-        ui.flash(r.merged ? `已合并 ${r.actions?.length ?? 0} 处变更` : '没有实际变更，副本已归档')
+        ui.flash(r.merged ? t('syncStore.mergedCount', { n: r.actions?.length ?? 0 }) : t('syncStore.mergeNoChanges'))
       })
     } catch (err) {
-      mergeError.value = err instanceof Error ? err.message : '合并失败'
+      mergeError.value = err instanceof Error ? err.message : t('syncStore.mergeFailed')
     }
   }
 

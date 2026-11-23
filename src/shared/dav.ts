@@ -9,12 +9,14 @@
  * 若哪天真需要"任意地址"，再加一个「自定义…」选项，不要退回成纯输入框。
  */
 export interface DavProvider {
-  /** 下拉框里显示的名字 */
+  /** 下拉框里显示的名字（中文） */
   label: string
+  /** 英文界面下的名字；品牌名不强求翻译，但要能读 */
+  labelEn: string
   /** 写进配置的地址 */
   url: string
 }
 
 export const DEFAULT_DAV_URL = 'https://dav.jianguoyun.com/dav'
 
-export const DAV_PROVIDERS: DavProvider[] = [{ label: '坚果云', url: DEFAULT_DAV_URL }]
+export const DAV_PROVIDERS: DavProvider[] = [{ label: '坚果云', labelEn: 'Nutstore', url: DEFAULT_DAV_URL }]

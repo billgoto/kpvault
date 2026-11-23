@@ -1,5 +1,6 @@
 import { existsSync, unlinkSync } from 'node:fs'
 import { runCli } from '../cli/runner'
+import { t } from '../i18n'
 
 export interface CreateResult {
   ok: boolean
@@ -17,8 +18,8 @@ export interface CreateResult {
  *  - 每次尝试必须是**独立的 Buffer 副本**——runner 写完会零化传入的 Buffer。
  */
 export async function createDatabase(cliPath: string, dbPath: string, password: string): Promise<CreateResult> {
-  if (!dbPath) return { ok: false, error: '路径为空' }
-  if (existsSync(dbPath)) return { ok: false, error: '该文件已存在，本应用不会覆盖已有数据库' }
+  if (!dbPath) return { ok: false, error: t('createMsg.pathEmpty') }
+  if (existsSync(dbPath)) return { ok: false, error: t('createMsg.exists') }
 
   const attempts: string[][] = [
     ['db-create', '-p', '-t', '1000', dbPath],
@@ -34,7 +35,7 @@ export async function createDatabase(cliPath: string, dbPath: string, password: 
     if (r.code === 0 && existsSync(dbPath)) {
       return { ok: true }
     }
-    lastError = (r.stderr || `退出码 ${r.code}`).trim()
+    lastError = (r.stderr || t('createMsg.exitCode', { code: r.code ?? '?' })).trim()
     // 清掉半成品，避免留下一个打不开的文件
     try {
       if (existsSync(dbPath)) unlinkSync(dbPath)
@@ -43,5 +44,5 @@ export async function createDatabase(cliPath: string, dbPath: string, password: 
     }
   }
 
-  return { ok: false, error: lastError.slice(0, 200) || '未知错误' }
+  return { ok: false, error: lastError.slice(0, 200) || t('common.unknownError') }
 }

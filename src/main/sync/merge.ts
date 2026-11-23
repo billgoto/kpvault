@@ -1,5 +1,5 @@
 import { runCli } from '../cli/runner'
-import { ERROR_MESSAGE, mapCliError, type CliErrorCode } from '../cli/errors'
+import { errorMessage, mapCliError, type CliErrorCode } from '../cli/errors'
 import { VaultError } from '../vault'
 import { archiveConflictCopy, parseMergeOutput, type MergeAction } from './engine'
 
@@ -50,4 +50,4 @@ export async function mergeConflictCopy(
   return { merged: true, actions: actions.length > 0 ? actions : dryActions, archivedAs }
 }
 
-export { ERROR_MESSAGE }
+export { errorMessage }

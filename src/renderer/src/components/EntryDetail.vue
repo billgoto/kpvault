@@ -4,6 +4,7 @@ import { PASSWORD_DEFAULT_LENGTH, PASSWORD_MAX, PASSWORD_MIN, generatePassword }
 import { useEntryStore } from '../stores/entry'
 import { useUiStore } from '../stores/ui'
 import type { EntryDetail } from '../../../shared/types'
+import { t } from '../i18n'
 
 const ui = useUiStore()
 const entry = useEntryStore()
@@ -48,18 +49,18 @@ const cur = computed<EntryDetail>(
 
 /** 展示用分组路径（path 末段是标题，其余是分组；空字符串即根组） */
 function groupOf(path: string): string {
-  return path.split('/').slice(0, -1).filter(Boolean).join(' / ') || '根组'
+  return path.split('/').slice(0, -1).filter(Boolean).join(' / ') || t('detail.rootGroup')
 }
 
 const groupLabel = computed(() => groupOf(cur.value.path))
-const formGroupLabel = computed(() => entry.form.group.split('/').filter(Boolean).join(' / ') || '根组')
+const formGroupLabel = computed(() => entry.form.group.split('/').filter(Boolean).join(' / ') || t('detail.rootGroup'))
 </script>
 
 <template>
   <!-- 空态 -->
   <p v-if="entry.mode === 'view' && !entry.detail" class="muted center">
-    从左边选一个条目，或点「新建」。<br />
-    <span class="shortcut-hint">Ctrl+F 搜索 · Ctrl+N 新建 · Ctrl+Shift+N 新建分组 · Ctrl+L 锁定</span>
+    {{ t('detail.empty') }}<br />
+    <span class="shortcut-hint">{{ t('detail.shortcuts') }}</span>
   </p>
 
   <!-- 查看 -->
@@ -71,11 +72,11 @@ const formGroupLabel = computed(() => entry.form.group.split('/').filter(Boolean
 
     <dl class="kv">
       <div class="kv-row">
-        <dt>用户名</dt>
+        <dt>{{ t('detail.username') }}</dt>
         <dd class="selectable">{{ cur.username || '—' }}</dd>
       </div>
       <div class="kv-row">
-        <dt>密码</dt>
+        <dt>{{ t('detail.password') }}</dt>
         <dd>
           <div class="pw-row">
             <code class="pw-code" :class="{ plain: entry.showPassword }">
@@ -83,12 +84,12 @@ const formGroupLabel = computed(() => entry.form.group.split('/').filter(Boolean
             </code>
             <button class="mini" :disabled="ui.action === 'reveal'" @click="entry.revealPassword">
               <span v-if="ui.action === 'reveal'" class="spinner xs" />
-              <template v-if="ui.action === 'reveal'">解密中…</template>
-              <template v-else>{{ entry.showPassword ? '隐藏' : '显示' }}</template>
+              <template v-if="ui.action === 'reveal'">{{ t('detail.decrypting') }}</template>
+              <template v-else>{{ entry.showPassword ? t('detail.hide') : t('detail.show') }}</template>
             </button>
             <button class="mini" :disabled="ui.action === 'copy'" @click="entry.copyPassword(entry.selected)">
               <span v-if="ui.action === 'copy'" class="spinner xs" />
-              复制
+              {{ t('detail.copy') }}
             </button>
           </div>
         </dd>
@@ -98,29 +99,29 @@ const formGroupLabel = computed(() => entry.form.group.split('/').filter(Boolean
         <dd class="selectable">{{ cur.url || '—' }}</dd>
       </div>
       <div class="kv-row tall">
-        <dt>备注</dt>
+        <dt>{{ t('detail.notes') }}</dt>
         <dd class="notes selectable">{{ cur.notes || '—' }}</dd>
       </div>
     </dl>
 
     <div class="card-actions">
-      <button :disabled="ui.busy" @click="entry.startEdit">编辑</button>
-      <button :disabled="ui.busy" @click="entry.openMove(cur)">移动到…</button>
+      <button :disabled="ui.busy" @click="entry.startEdit">{{ t('detail.edit') }}</button>
+      <button :disabled="ui.busy" @click="entry.openMove(cur)">{{ t('detail.moveTo') }}</button>
       <span class="spacer" />
       <button v-if="!entry.confirmDelete" class="danger" :disabled="ui.busy" @click="entry.confirmDelete = true">
-        删除
+        {{ t('detail.delete') }}
       </button>
     </div>
 
     <!-- 删除确认与侧栏分组删除用同一套 .confirm 样式，位置一致才不至于误解 -->
     <div v-if="entry.confirmDelete" class="confirm">
-      <span>确认彻底删除「{{ cur.title }}」？不可恢复。</span>
+      <span>{{ t('detail.deleteConfirm', { title: cur.title }) }}</span>
       <div class="row">
         <button class="danger" :disabled="ui.busy" @click="entry.doDelete">
           <span v-if="ui.action === 'delete'" class="spinner sm" />
-          {{ ui.action === 'delete' ? '删除中…' : '确认删除' }}
+          {{ ui.action === 'delete' ? t('detail.deleting') : t('detail.confirmDelete') }}
         </button>
-        <button :disabled="ui.busy" @click="entry.confirmDelete = false">取消</button>
+        <button :disabled="ui.busy" @click="entry.confirmDelete = false">{{ t('detail.cancel') }}</button>
       </div>
     </div>
   </div>
@@ -128,48 +129,48 @@ const formGroupLabel = computed(() => entry.form.group.split('/').filter(Boolean
   <!-- 新建 / 编辑：字段单一列、控件同高，标签在上、说明在右 -->
   <form v-else class="card entry-form" @submit.prevent="entry.saveEntry">
     <header class="entry-head">
-      <h2>{{ entry.mode === 'new' ? '新建条目' : '编辑条目' }}</h2>
+      <h2>{{ entry.mode === 'new' ? t('detail.newEntry') : t('detail.editEntry') }}</h2>
       <span v-if="entry.mode === 'edit'" class="entry-group">{{ formGroupLabel }}</span>
     </header>
 
     <div v-if="entry.mode === 'new'" class="form-field">
-      <label for="ef-group">分组</label>
+      <label for="ef-group">{{ t('detail.group') }}</label>
       <input
         id="ef-group"
         v-model="entry.form.group"
         :disabled="ui.busy"
-        placeholder="留空为根组；多级用 / 分隔，如 Work / 邮箱"
+        :placeholder="t('detail.groupPlaceholder')"
       />
     </div>
 
     <div class="form-field">
-      <label for="ef-title">标题</label>
-      <input id="ef-title" v-model="entry.form.title" :disabled="ui.busy" placeholder="如 GitHub" />
+      <label for="ef-title">{{ t('detail.title') }}</label>
+      <input id="ef-title" v-model="entry.form.title" :disabled="ui.busy" :placeholder="t('detail.titlePlaceholder')" />
     </div>
 
     <div class="form-field">
-      <label for="ef-username">用户名</label>
+      <label for="ef-username">{{ t('detail.username') }}</label>
       <input
         id="ef-username"
         v-model="entry.form.username"
         :disabled="ui.busy"
         autocomplete="off"
-        placeholder="登录账号 / 邮箱"
+        :placeholder="t('detail.userPlaceholder')"
       />
     </div>
 
     <div class="form-field">
       <label for="ef-password">
-        密码
-        <span v-if="entry.mode === 'edit'" class="label-hint">留空表示不改</span>
+        {{ t('detail.password') }}
+        <span v-if="entry.mode === 'edit'" class="label-hint">{{ t('detail.keepPassword') }}</span>
         <button
           class="mini gen-btn"
           type="button"
           :disabled="ui.busy"
-          title="生成一个随机密码并填入，长度与是否含符号可调整"
+          :title="t('detail.generateTitle')"
           @click="fillGenerated"
         >
-          生成
+          {{ t('detail.generate') }}
         </button>
       </label>
       <div class="pw-field">
@@ -184,8 +185,8 @@ const formGroupLabel = computed(() => entry.form.group.split('/').filter(Boolean
           class="pw-field-btn"
           type="button"
           :disabled="ui.busy"
-          :title="formPwVisible ? '隐藏密码' : '显示密码'"
-          :aria-label="formPwVisible ? '隐藏密码' : '显示密码'"
+          :title="formPwVisible ? t('detail.hidePassword') : t('detail.showPassword')"
+          :aria-label="formPwVisible ? t('detail.hidePassword') : t('detail.showPassword')"
           @click="formPwVisible = !formPwVisible"
         >
           <svg
@@ -218,16 +219,16 @@ const formGroupLabel = computed(() => entry.form.group.split('/').filter(Boolean
       <!-- 生成器参数：点过「生成」才展开，改完点「再生成」才覆盖（不自动重新生成，免得冲掉手改） -->
       <div v-if="genOpen" class="pw-gen">
         <label class="pw-gen-item">
-          长度
+          {{ t('detail.length') }}
           <input v-model.number="genLength" class="pw-num" type="number" :min="PASSWORD_MIN" :max="PASSWORD_MAX" />
         </label>
         <label class="pw-gen-item">
           <input v-model="genSymbols" type="checkbox" />
-          含符号
+          {{ t('detail.symbols') }}
         </label>
         <span class="spacer" />
-        <button class="mini" type="button" :disabled="ui.busy" @click="fillGenerated">再生成</button>
-        <button class="mini ghost" type="button" @click="genOpen = false">收起</button>
+        <button class="mini" type="button" :disabled="ui.busy" @click="fillGenerated">{{ t('detail.regenerate') }}</button>
+        <button class="mini ghost" type="button" @click="genOpen = false">{{ t('detail.collapse') }}</button>
       </div>
     </div>
 
@@ -237,7 +238,7 @@ const formGroupLabel = computed(() => entry.form.group.split('/').filter(Boolean
     </div>
 
     <div class="form-field">
-      <label for="ef-notes">备注</label>
+      <label for="ef-notes">{{ t('detail.notes') }}</label>
       <textarea id="ef-notes" v-model="entry.form.notes" :disabled="ui.busy" rows="4" />
     </div>
 
@@ -246,10 +247,10 @@ const formGroupLabel = computed(() => entry.form.group.split('/').filter(Boolean
     <div class="card-actions">
       <button class="primary" type="submit" :disabled="ui.busy || !entry.form.title">
         <span v-if="ui.action === 'save'" class="spinner sm" />
-        {{ ui.action === 'save' ? '保存中…' : '保存' }}
+        {{ ui.action === 'save' ? t('detail.saving') : t('detail.save') }}
       </button>
-      <button type="button" :disabled="ui.busy" @click="entry.resetView">取消</button>
-      <span class="hint">写入前自动备份 · 分组不存在时自动创建</span>
+      <button type="button" :disabled="ui.busy" @click="entry.resetView">{{ t('detail.cancel') }}</button>
+      <span class="hint">{{ t('detail.writeHint') }}</span>
     </div>
   </form>
 </template>

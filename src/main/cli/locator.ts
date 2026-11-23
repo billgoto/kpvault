@@ -2,6 +2,7 @@ import { existsSync, readdirSync, statSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { runCli } from './runner'
 import type { CliStatus } from '../../shared/types'
+import { t } from '../i18n'
 
 const EXE = process.platform === 'win32' ? 'keepassxc-cli.exe' : 'keepassxc-cli'
 
@@ -125,12 +126,12 @@ export async function detectCli(opts: DetectOptions = {}): Promise<CliStatus> {
           path: candidate,
           version: r.version,
           source: stage.source,
-          reason: `版本过低（${r.version}，需 ≥ ${minVersion}）`,
+          reason: t('cliMsg.versionTooLow', { version: r.version, min: minVersion }),
         }
       }
       return { ok: true, path: candidate, version: r.version, source: stage.source }
     }
   }
 
-  return { ok: false, reason: '未找到 KeePassXC（已尝试配置、常见目录与 PATH）' }
+  return { ok: false, reason: t('cliMsg.notFound') }
 }

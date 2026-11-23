@@ -1,6 +1,7 @@
 import { app, Menu, nativeImage, shell, Tray, type BrowserWindow } from 'electron'
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { t } from './i18n'
 
 /**
  * 托盘（§4.9）。
@@ -42,7 +43,6 @@ export interface TrayHandle {
 export function createTray(ctx: TrayContext): TrayHandle {
   const iconNormal = nativeImage.createFromPath(resourcePath('tray.png'))
   const iconLocked = nativeImage.createFromPath(resourcePath('tray-locked.png'))
-
   let tray: Tray
   try {
     tray = new Tray(iconNormal.isEmpty() ? nativeImage.createEmpty() : iconNormal)
@@ -52,14 +52,15 @@ export function createTray(ctx: TrayContext): TrayHandle {
     return { destroy: () => {}, ok: false }
   }
 
+  // 菜单在每次右键时重建 → 这里的 t() 每次调用都取**当前**语言，切语言不需要重建托盘
   const buildMenu = (): Menu =>
     Menu.buildFromTemplate([
       {
-        label: ctx.isUnlocked() ? '显示主窗口' : '显示主窗口（未解锁）',
+        label: ctx.isUnlocked() ? t('tray.show') : t('tray.showLocked'),
         click: () => ctx.showWindow(),
       },
       {
-        label: '锁定',
+        label: t('tray.lock'),
         enabled: ctx.isUnlocked(),
         click: () => {
           ctx.lock()
@@ -68,7 +69,7 @@ export function createTray(ctx: TrayContext): TrayHandle {
       },
       { type: 'separator' },
       {
-        label: '打开库所在目录',
+        label: t('tray.openVaultFolder'),
         enabled: Boolean(ctx.getVaultPath()),
         click: () => {
           const p = ctx.getVaultPath()
@@ -76,7 +77,7 @@ export function createTray(ctx: TrayContext): TrayHandle {
         },
       },
       {
-        label: `全局快捷键（${ctx.getAccelerator()}）`,
+        label: t('tray.shortcut', { accelerator: ctx.getAccelerator() }),
         type: 'checkbox',
         checked: ctx.isGlobalShortcutOn(),
         click: () => {
@@ -88,7 +89,7 @@ export function createTray(ctx: TrayContext): TrayHandle {
         },
       },
       { type: 'separator' },
-      { label: '退出', click: () => ctx.quit() },
+      { label: t('tray.quit'), click: () => ctx.quit() },
     ])
 
   tray.on('click', () => {
@@ -102,7 +103,7 @@ export function createTray(ctx: TrayContext): TrayHandle {
     const unlocked = ctx.isUnlocked()
     const icon = unlocked ? iconNormal : iconLocked
     if (!icon.isEmpty()) tray.setImage(icon)
-    tray.setToolTip(unlocked ? 'KPVault — 已解锁' : 'KPVault — 已锁定')
+    tray.setToolTip(unlocked ? t('tray.tooltipUnlocked') : t('tray.tooltipLocked'))
   }
   applyState()
 

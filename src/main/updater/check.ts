@@ -3,6 +3,7 @@
  *
  * 刻意不 import electron：入口注入 baseUrl / 当前版本，便于单测直接跑。
  */
+import { t } from '../i18n'
 
 export type UpdateStatus = 'disabled' | 'up-to-date' | 'available' | 'too-old' | 'error'
 
@@ -111,7 +112,7 @@ export async function checkForUpdate(opts: CheckOptions): Promise<UpdateCheckRes
   const current = opts.currentVersion
 
   if (!base) {
-    return { ok: false, status: 'disabled', currentVersion: current, message: '未配置更新源' }
+    return { ok: false, status: 'disabled', currentVersion: current, message: t('updateMsg.disabled') }
   }
 
   const url = `${base.replace(/\/+$/, '')}/update.json`
@@ -135,7 +136,7 @@ export async function checkForUpdate(opts: CheckOptions): Promise<UpdateCheckRes
         ok: false,
         status: 'error',
         currentVersion: current,
-        message: `返回的不是 JSON（HTTP ${res.status}）：${text.slice(0, 80)}`,
+        message: t('updateMsg.notJson', { status: res.status, text: text.slice(0, 80) }),
       }
     }
 
@@ -148,9 +149,9 @@ export async function checkForUpdate(opts: CheckOptions): Promise<UpdateCheckRes
         status: 'error',
         currentVersion: current,
         message: giteeMsg
-          ? `更新源返回错误：${giteeMsg}`
+          ? t('updateMsg.sourceError', { message: giteeMsg })
           : res.ok
-            ? '更新清单格式不正确（缺少 version）'
+            ? t('updateMsg.badManifest')
             : `HTTP ${res.status}`,
       }
     }
@@ -173,7 +174,7 @@ export async function checkForUpdate(opts: CheckOptions): Promise<UpdateCheckRes
         ok: true,
         status: 'too-old',
         ...common,
-        message: `当前版本过旧，请先安装 v${manifest.minSupportedVersion} 或更高版本`,
+        message: t('updateMsg.tooOld', { version: manifest.minSupportedVersion }),
       }
     }
 
@@ -188,7 +189,7 @@ export async function checkForUpdate(opts: CheckOptions): Promise<UpdateCheckRes
       ok: false,
       status: 'error',
       currentVersion: current,
-      message: aborted ? '请求超时（8 秒）' : err instanceof Error ? err.message : '网络请求失败',
+      message: aborted ? t('updateMsg.timeout') : err instanceof Error ? err.message : t('updateMsg.networkFailed'),
     }
   } finally {
     clearTimeout(timer)

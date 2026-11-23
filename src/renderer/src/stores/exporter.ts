@@ -2,6 +2,7 @@ import { ref } from 'vue'
 import { defineStore } from 'pinia'
 import { useEntryStore } from './entry'
 import { useUiStore } from './ui'
+import { t } from '../i18n'
 import type { CsvExportResult } from '../../../shared/types'
 
 /**
@@ -39,24 +40,24 @@ export const useExportStore = defineStore('exporter', () => {
     error.value = ''
     result.value = null
     try {
-      await ui.runAction('export', '正在导出（先解密一次，条目多时需要几秒）…', async () => {
+      await ui.runAction('export', t('exporter.progress'), async () => {
         const r = await window.api.vault.exportCsv()
         if (r.canceled) return
         if (!r.ok) {
-          error.value = r.message ?? '导出失败'
+          error.value = r.message ?? t('exporter.failed')
           return
         }
         result.value = r
-        ui.flash(`已导出 ${r.count ?? 0} 条到 ${r.path ?? '文件'}`)
+        ui.flash(t('exporter.done', { n: r.count ?? 0, path: r.path ?? t('exporter.fileWord') }))
       })
     } catch (err) {
-      error.value = err instanceof Error ? err.message : '导出失败'
+      error.value = err instanceof Error ? err.message : t('exporter.failed')
     }
   }
 
   async function openFolder(): Promise<void> {
     const r = await window.api.vault.openExportFolder()
-    if (!r.ok) error.value = '文件可能已被移动或删除'
+    if (!r.ok) error.value = t('exporter.gone')
   }
 
   return { open, result, error, estimate, openPanel, close, run, openFolder }

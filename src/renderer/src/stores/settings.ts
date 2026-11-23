@@ -4,6 +4,7 @@ import { DEFAULT_DAV_URL } from '../../../shared/dav'
 import { useBackupStore } from './backup'
 import { useSyncStore } from './sync'
 import { useUiStore } from './ui'
+import { setLang, t } from '../i18n'
 import type {
   AppSettings, BrowserBridgeState, SettingsPatch, UpdateState, WebDavPatch, WebDavSettings,
 } from '../../../shared/types'
@@ -49,7 +50,7 @@ export const useSettingsStore = defineStore('settings', () => {
       const r = await window.api.vault.patchWebdav(patch)
       dav.value = r.state
     } catch (err) {
-      ui.flash(err instanceof Error ? err.message : '保存 WebDAV 配置失败')
+      ui.flash(err instanceof Error ? err.message : t('settingsStore.davSaveFailed'))
     }
   }
 
@@ -58,9 +59,9 @@ export const useSettingsStore = defineStore('settings', () => {
     davMessage.value = ''
     try {
       const r = await window.api.vault.testWebdav()
-      davMessage.value = r.ok ? '连接成功' : r.message
+      davMessage.value = r.ok ? t('settingsStore.testOk') : r.message
     } catch (err) {
-      davMessage.value = err instanceof Error ? err.message : '测试失败'
+      davMessage.value = err instanceof Error ? err.message : t('settingsStore.testFailed')
     } finally {
       davBusy.value = false
     }
@@ -75,7 +76,7 @@ export const useSettingsStore = defineStore('settings', () => {
       await loadDav()
       // 拉取成功会替换本地库，索引已经由主进程重建并推送，这里不用再动
     } catch (err) {
-      davMessage.value = err instanceof Error ? err.message : '同步失败'
+      davMessage.value = err instanceof Error ? err.message : t('settingsStore.syncFailed')
     } finally {
       davBusy.value = false
     }
@@ -128,10 +129,12 @@ export const useSettingsStore = defineStore('settings', () => {
   async function load(): Promise<void> {
     try {
       settings.value = await window.api.vault.getSettings()
+      // 语言以主进程算出的 resolvedLanguage 为准（渲染层不再自己判 auto）
+      setLang(settings.value.resolvedLanguage)
       browser.value = await window.api.vault.browserState()
       dav.value = settings.value.webdav
     } catch (err) {
-      ui.flash(err instanceof Error ? err.message : '读取设置失败')
+      ui.flash(err instanceof Error ? err.message : t('settingsStore.readFailed'))
     }
   }
 
@@ -147,9 +150,16 @@ export const useSettingsStore = defineStore('settings', () => {
   async function apply(patch: SettingsPatch): Promise<void> {
     try {
       settings.value = await window.api.vault.patchSettings(patch)
+      setLang(settings.value.resolvedLanguage)
     } catch (err) {
-      ui.flash(err instanceof Error ? err.message : '保存设置失败')
+      ui.flash(err instanceof Error ? err.message : t('settingsStore.saveFailed'))
     }
+  }
+
+  /** 界面语言：主进程先切，返回值里的 resolvedLanguage 再驱动渲染层（同一次 IPC 内完成） */
+  function onLanguageChange(e: Event): void {
+    const value = (e.target as HTMLSelectElement).value
+    if (value === 'auto' || value === 'zh' || value === 'en') void apply({ language: value })
   }
 
   function onIdleChange(e: Event): void {
@@ -179,16 +189,16 @@ export const useSettingsStore = defineStore('settings', () => {
     try {
       browser.value = await window.api.vault.setBrowserEnabled(on)
       if (on && browser.value && !browser.value.running) {
-        ui.flash(browser.value.message ?? '本地桥启动失败')
+        ui.flash(browser.value.message ?? t('settingsStore.bridgeStartFailed'))
       }
     } catch (err) {
-      ui.flash(err instanceof Error ? err.message : '切换失败')
+      ui.flash(err instanceof Error ? err.message : t('settingsStore.toggleFailed'))
     }
   }
 
   async function regenBrowserToken(): Promise<void> {
     browser.value = await window.api.vault.regenerateBrowserToken()
-    ui.flash('令牌已更换，需要在扩展里重新配对')
+    ui.flash(t('settingsStore.tokenRegenerated'))
   }
 
   /**
@@ -197,15 +207,15 @@ export const useSettingsStore = defineStore('settings', () => {
    * 推送刷新（runWrite 会推一次），所以这里只负责报结果。
    */
   async function changeMasterPassword(oldPassword: string, newPassword: string): Promise<{ ok: boolean; message?: string }> {
-    let result: { ok: boolean; message?: string } = { ok: false, message: '操作未完成' }
-    await ui.runAction('changePassword', '正在用新密码重新加密数据库（写前已备份）…', async () => {
+    let result: { ok: boolean; message?: string } = { ok: false, message: t('settingsStore.notDone') }
+    await ui.runAction('changePassword', t('settingsStore.reencrypting'), async () => {
       const r = await window.api.vault.changeMasterPassword({ oldPassword, newPassword })
       if (!r.ok) {
-        result = { ok: false, message: r.message ?? '改主密码失败' }
+        result = { ok: false, message: r.message ?? t('settingsStore.changeFailed') }
         return
       }
       result = { ok: true }
-      ui.flash('主密码已更换，其它设备下次需输入新密码')
+      ui.flash(t('settingsStore.changed'))
     })
     return result
   }
@@ -214,7 +224,7 @@ export const useSettingsStore = defineStore('settings', () => {
     const token = browser.value?.token
     if (!token) return
     const r = await window.api.vault.copyText(token)
-    ui.flash(r.ok ? '令牌已复制（共 64 个字符）' : (r.message ?? '复制失败'))
+    ui.flash(r.ok ? t('settingsStore.tokenCopied') : (r.message ?? t('settingsStore.copyFailed')))
   }
 
   /** 端口固定后，扩展里填错端口是唯一的失联原因：给个一键复制避免手抄 */
@@ -222,7 +232,7 @@ export const useSettingsStore = defineStore('settings', () => {
     const port = browser.value?.port
     if (!port) return
     const r = await window.api.vault.copyText(String(port))
-    ui.flash(r.ok ? `端口 ${port} 已复制，粘贴到扩展「重新配对」的端口输入框` : (r.message ?? '复制失败'))
+    ui.flash(r.ok ? t('settingsStore.portCopied', { port }) : (r.message ?? t('settingsStore.copyFailed')))
   }
 
   function openExtensionFolder(): void {
@@ -240,35 +250,35 @@ export const useSettingsStore = defineStore('settings', () => {
   async function checkUpdate(): Promise<void> {
     ui.error = ''
     try {
-      await ui.runAction('update', '正在检查更新…', async () => {
+      await ui.runAction('update', t('settingsStore.checkingUpdate'), async () => {
         const r = await window.api.vault.checkUpdate(true)
         update.value = r
         if (r.status === 'available') {
           updateOpen.value = true
-          ui.flash(`发现新版本 v${r.latest}`)
+          ui.flash(t('settingsStore.newVersion', { version: r.latest ?? '' }))
         } else if (r.status === 'up-to-date') {
-          ui.flash('已是最新版本')
+          ui.flash(t('settingsStore.upToDate'))
         } else if (r.status === 'too-old') {
           updateOpen.value = true
         } else if (r.status === 'disabled') {
-          ui.flash('未启用检查更新（设置里打开）')
+          ui.flash(t('settingsStore.updateOff'))
         } else {
-          ui.flash(`检查失败：${r.message ?? '未知原因'}`)
+          ui.flash(t('settingsStore.checkFailedWith', { reason: r.message ?? t('settingsStore.unknownReason') }))
         }
       })
     } catch (err) {
-      ui.flash(err instanceof Error ? err.message : '检查失败')
+      ui.flash(err instanceof Error ? err.message : t('settingsStore.checkFailed'))
     }
   }
 
   async function openReleasePage(url?: string): Promise<void> {
     const target = url ?? update.value.releasePage
     if (!target) {
-      ui.flash('清单里没有发布页地址')
+      ui.flash(t('settingsStore.noReleasePage'))
       return
     }
     const r = await window.api.vault.openReleasePage(target)
-    if (!r.ok) ui.flash(r.message ?? '无法打开链接')
+    if (!r.ok) ui.flash(r.message ?? t('settingsStore.openFailed'))
   }
 
   return {
@@ -282,6 +292,7 @@ export const useSettingsStore = defineStore('settings', () => {
     apply,
     onIdleChange,
     onCloseChange,
+    onLanguageChange,
     onGlobalShortcutChange,
     onUpdateEnabledChange,
     onConfirmRevealChange,

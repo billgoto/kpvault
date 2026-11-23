@@ -2,6 +2,7 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { useEntryStore } from './entry'
 import { useUiStore } from './ui'
+import { t } from '../i18n'
 import type { CsvImportPreview, CsvImportResult } from '../../../shared/types'
 
 /**
@@ -21,15 +22,15 @@ export const useImportStore = defineStore('importer', () => {
   const preview = ref<CsvImportPreview | null>(null)
   const result = ref<CsvImportResult | null>(null)
   /** 目标分组；空串表示根组 */
-  const group = ref('导入')
+  const group = ref(t('importer.groupDefault'))
   const error = ref('')
 
   /** 估算耗时（每条约 1 秒），让用户点「开始导入」前有心理准备 */
   const estimate = computed(() => {
     const n = preview.value?.total ?? 0
     if (n === 0) return ''
-    if (n < 60) return `预计约 ${n} 秒`
-    return `预计约 ${Math.round(n / 6) / 10} 分钟`
+    if (n < 60) return t('importer.estimateSeconds', { n })
+    return t('importer.estimateMinutes', { n: Math.round(n / 6) / 10 })
   })
 
   function openPanel(): void {
@@ -50,19 +51,19 @@ export const useImportStore = defineStore('importer', () => {
     result.value = null
     preview.value = null
     try {
-      await ui.runAction('importPick', '正在读取 CSV…', async () => {
+      await ui.runAction('importPick', t('importer.readProgress'), async () => {
         const r = await window.api.vault.importCsvPick()
         if (r.canceled) return
         if (!r.ok || !r.preview) {
-          error.value = r.message ?? '读取失败'
+          error.value = r.message ?? t('importer.readFailed')
           return
         }
         preview.value = r.preview
         // 文件自带分组时默认"原样还原"（前缀留空）；否则落到「导入」组，避免污染根组
-        group.value = r.preview.hasGroupColumn ? '' : '导入'
+        group.value = r.preview.hasGroupColumn ? '' : t('importer.groupDefault')
       })
     } catch (err) {
-      error.value = err instanceof Error ? err.message : '读取失败'
+      error.value = err instanceof Error ? err.message : t('importer.readFailed')
     }
   }
 
@@ -72,23 +73,23 @@ export const useImportStore = defineStore('importer', () => {
     error.value = ''
     result.value = null
     try {
-      await ui.runAction('import', `正在导入 ${p.total} 条（逐条写入，请勿关闭窗口）…`, async () => {
+      await ui.runAction('import', t('importer.importProgress', { n: p.total }), async () => {
         const r = await window.api.vault.importCsvRun(group.value)
         result.value = r
         if (!r.ok) {
-          error.value = r.message ?? '导入失败'
+          error.value = r.message ?? t('importer.failed')
           return
         }
         // 索引以主进程为准（它刚重建过）
         entry.setEntries(r.entries ?? entry.entries)
         preview.value = null
-        const parts = [`已导入 ${r.imported ?? 0} 条`]
-        if (r.renamed) parts.push(`重名改名 ${r.renamed} 条`)
-        if (r.failed) parts.push(`失败 ${r.failed} 条`)
+        const parts = [t('importer.done', { n: r.imported ?? 0 })]
+        if (r.renamed) parts.push(t('importer.renamed', { n: r.renamed }))
+        if (r.failed) parts.push(t('importer.failedCount', { n: r.failed }))
         ui.flash(parts.join('，'))
       })
     } catch (err) {
-      error.value = err instanceof Error ? err.message : '导入失败'
+      error.value = err instanceof Error ? err.message : t('importer.failed')
     }
   }
 

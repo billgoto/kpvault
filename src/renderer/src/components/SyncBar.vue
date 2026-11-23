@@ -2,6 +2,7 @@
 import { openPanel } from '../composables/panels'
 import { useSyncStore } from '../stores/sync'
 import { useUiStore } from '../stores/ui'
+import { t } from '../i18n'
 
 const ui = useUiStore()
 const sync = useSyncStore()
@@ -15,19 +16,19 @@ const sync = useSyncStore()
     <span class="sync-text">
       <template v-if="sync.pendingExternalChange">
         <template v-if="sync.localWritesSinceKnown">
-          <strong>检测到外部覆盖</strong>，本地改动可能已丢失 —— 可从备份恢复并合并。
+          <strong>{{ t('syncBar.overwrittenStrong') }}</strong>{{ t('syncBar.overwrittenBody') }}
         </template>
-        <template v-else>库文件已被其他程序修改（可能来自同步工具），当前显示的是旧内容。</template>
+        <template v-else>{{ t('syncBar.externalChanged') }}</template>
       </template>
-      <template v-else>发现 {{ sync.conflicts.length }} 个冲突副本。</template>
+      <template v-else>{{ t('syncBar.conflicts', { n: sync.conflicts.length }) }}</template>
     </span>
     <span class="spacer" />
     <button v-if="sync.pendingExternalChange" class="mini" :disabled="ui.busy" @click="sync.reloadExternal">
       <span v-if="ui.action === 'reload'" class="spinner xs" />
-      载入
+      {{ t('syncBar.reload') }}
     </button>
     <button v-if="sync.conflicts.length > 0" class="mini" @click="openPanel('conflict')">
-      查看副本
+      {{ t('syncBar.viewCopies') }}
     </button>
   </div>
 </template>

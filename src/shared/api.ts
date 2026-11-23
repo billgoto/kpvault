@@ -1,3 +1,4 @@
+import type { Lang } from './i18n/types'
 import type {
   AppSettings, BackupCheckState, BackupList, BrowserBridgeState, ChangePasswordRequest, CliStatus, CsvExportResult,
   CsvImportPreview, CsvImportResult, MergeReport, SettingsPatch, SyncState, UpdateState, CreateRequest, EntryDetail,
@@ -11,6 +12,11 @@ import type {
  * 主/渲染两侧都只依赖这个接口，避免互相 import 实现文件。
  */
 export interface VaultApi {
+  /**
+   * 启动时的界面语言（preload 里同步取好，挂载前就能读到）。
+   * 后续变更以 `getSettings().resolvedLanguage` 为准。
+   */
+  readonly uiLang: Lang
   cli: {
     status(): Promise<CliStatus>
     detect(): Promise<CliStatus>

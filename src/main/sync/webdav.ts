@@ -14,6 +14,7 @@ import { request as httpRequest, type IncomingMessage } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { basename } from 'node:path'
 import { URL } from 'node:url'
+import { t } from '../i18n'
 
 export interface DavAuth {
   username: string
@@ -88,7 +89,7 @@ function send(
         )
       },
     )
-    req.on('timeout', () => req.destroy(new Error('WebDAV 请求超时')))
+    req.on('timeout', () => req.destroy(new Error(t('davMsg.timeout'))))
     req.on('error', reject)
     if (opts.body !== undefined) req.write(opts.body)
     req.end()
@@ -127,7 +128,7 @@ export class WebDavClient {
     if (res.status === 404) return { exists: false, etag: '', size: 0, lastModified: '' }
     const xml = res.body.toString('utf8')
     if (res.status !== 207 && res.status !== 200) {
-      throw new Error(`PROPFIND 失败：HTTP ${res.status}${xml ? ` ${xml.slice(0, 120)}` : ''}`)
+      throw new Error(t('davMsg.propfindFailed', { status: res.status }) + (xml ? ` ${xml.slice(0, 120)}` : ''))
     }
 
     const etag = prop(xml, 'getetag').replace(/^W\//, '').replace(/^"|"$/g, '')
@@ -146,7 +147,7 @@ export class WebDavClient {
       timeoutMs: this.opts.timeoutMs,
     })
     if (res.status === 201 || res.status === 200 || res.status === 405) return
-    throw new Error(`MKCOL 失败：HTTP ${res.status}`)
+    throw new Error(t('davMsg.mkcolFailed', { status: res.status }))
   }
 
   /** 逐级建目录（WebDAV 的 MKCOL 一次只能建一层，和 CLI 的 mkdir 一个脾气） */
@@ -163,7 +164,7 @@ export class WebDavClient {
     const res = await send('GET', joinUrl(this.opts.baseUrl, relativePath), this.opts, {
       timeoutMs: this.opts.timeoutMs,
     })
-    if (res.status !== 200) throw new Error(`下载失败：HTTP ${res.status}`)
+    if (res.status !== 200) throw new Error(t('davMsg.downloadHttp', { status: res.status }))
     return res.body
   }
 
@@ -184,7 +185,7 @@ export class WebDavClient {
       timeoutMs: Math.max(this.opts.timeoutMs ?? 20_000, 60_000),
     })
     if (put.status !== 201 && put.status !== 200 && put.status !== 204) {
-      throw new Error(`上传失败：HTTP ${put.status}`)
+      throw new Error(t('davMsg.uploadHttp', { status: put.status }))
     }
 
     const move = await send('MOVE', joinUrl(this.opts.baseUrl, tmp), this.opts, {
@@ -203,7 +204,7 @@ export class WebDavClient {
       timeoutMs: Math.max(this.opts.timeoutMs ?? 20_000, 60_000),
     })
     if (overwrite.status !== 201 && overwrite.status !== 200 && overwrite.status !== 204) {
-      throw new Error(`替换远端文件失败：MOVE ${move.status} / PUT ${overwrite.status}`)
+      throw new Error(t('davMsg.moveFailed', { move: move.status, overwrite: overwrite.status }))
     }
     return relativePath
   }
@@ -212,7 +213,7 @@ export class WebDavClient {
   async test(): Promise<{ ok: boolean; message: string }> {
     try {
       await this.stat('')
-      return { ok: true, message: '连接成功' }
+      return { ok: true, message: t('davMsg.testOk') }
     } catch (err) {
       return { ok: false, message: err instanceof Error ? err.message : String(err) }
     }

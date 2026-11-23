@@ -3,6 +3,7 @@ import { defineStore } from 'pinia'
 import { useEntryStore } from './entry'
 import { useSessionStore } from './session'
 import { useUiStore } from './ui'
+import { t } from '../i18n'
 import type { BackupEntry } from '../../../shared/types'
 
 /**
@@ -29,13 +30,13 @@ export const useBackupStore = defineStore('backup', () => {
     try {
       const r = await window.api.vault.listBackups()
       if (!r.ok) {
-        error.value = r.message ?? '读取备份失败'
+        error.value = r.message ?? t('backupStore.readFailed')
         return
       }
       backups.value = r.entries ?? []
       dir.value = r.dir ?? ''
     } catch (err) {
-      error.value = err instanceof Error ? err.message : '读取备份失败'
+      error.value = err instanceof Error ? err.message : t('backupStore.readFailed')
     }
   }
 
@@ -48,17 +49,17 @@ export const useBackupStore = defineStore('backup', () => {
   async function backupNow(): Promise<void> {
     error.value = ''
     try {
-      await ui.runAction('backup', '正在备份…', async () => {
+      await ui.runAction('backup', t('backupStore.progress'), async () => {
         const r = await window.api.vault.backupNow()
         if (!r.ok) {
-          error.value = r.message ?? '备份失败'
+          error.value = r.message ?? t('backupStore.failed')
           return
         }
         await refresh()
-        ui.flash('已生成手动备份')
+        ui.flash(t('backupStore.done'))
       })
     } catch (err) {
-      error.value = err instanceof Error ? err.message : '备份失败'
+      error.value = err instanceof Error ? err.message : t('backupStore.failed')
     }
   }
 
@@ -66,22 +67,22 @@ export const useBackupStore = defineStore('backup', () => {
   async function checkBackup(): Promise<void> {
     error.value = ''
     try {
-      await ui.runAction('check', '正在抽检备份可读性（一次解密）…', async () => {
+      await ui.runAction('check', t('backupStore.checkProgress'), async () => {
         const r = await window.api.vault.checkBackup()
         if (!r.ok) {
-          error.value = r.message ?? '检查失败'
+          error.value = r.message ?? t('backupStore.checkFailed')
           return
         }
         if (!r.state) {
-          error.value = '还没有备份可检查'
+          error.value = t('backupStore.nothingToCheck')
           return
         }
         session.backupAlarm = r.state.ok ? null : r.state
         await refresh()
-        ui.flash(r.state.ok ? '抽检通过：该备份可正常解密' : '抽检失败：有备份无法解密')
+        ui.flash(r.state.ok ? t('backupStore.checkOk') : t('backupStore.checkBad'))
       })
     } catch (err) {
-      error.value = err instanceof Error ? err.message : '检查失败'
+      error.value = err instanceof Error ? err.message : t('backupStore.checkFailed')
     }
   }
 
@@ -97,20 +98,20 @@ export const useBackupStore = defineStore('backup', () => {
     }
     error.value = ''
     try {
-      await ui.runAction('restore', '正在恢复（先校验备份可读）…', async () => {
+      await ui.runAction('restore', t('backupStore.restoreProgress'), async () => {
         const r = await window.api.vault.restoreBackup(id)
         if (!r.ok) {
-          error.value = r.message ?? '恢复失败'
+          error.value = r.message ?? t('backupStore.restoreFailed')
           return
         }
         entry.setEntries(r.entries ?? entry.entries)
         confirmRestore.value = ''
         open.value = false
         entry.resetView()
-        ui.flash('已从备份恢复')
+        ui.flash(t('backupStore.restored'))
       })
     } catch (err) {
-      error.value = err instanceof Error ? err.message : '恢复失败'
+      error.value = err instanceof Error ? err.message : t('backupStore.restoreFailed')
     }
   }
 

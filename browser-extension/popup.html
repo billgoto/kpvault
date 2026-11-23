@@ -223,37 +223,31 @@
   <body>
     <header>
       <h1>KPVault</h1>
-      <button class="link" id="repair" title="重新粘贴配对令牌">重新配对</button>
+      <button class="link" id="repair" data-i18n-title="pop.repairTitle" data-i18n="pop.repair">重新配对</button>
     </header>
 
-    <div id="status" class="muted">正在连接…</div>
+    <div id="status" class="muted" data-i18n="pop.statusConnecting">正在连接…</div>
     <div id="error" class="err"></div>
 
     <!-- 应用未启动（OFFLINE）：拉起 + 解锁后自动填充（v0.3.5） -->
     <div id="launchBox" class="hidden">
       <div class="row">
-        <button class="primary" id="launch">启动 KPVault</button>
+        <button class="primary" id="launch" data-i18n="pop.launch">启动 KPVault</button>
       </div>
-      <p class="muted" style="margin: 6px 0 0">
-        浏览器会弹「打开 KPVault？」确认框，请点「打开」（勾上「始终允许」以后不再问）。
-        首次会短暂切换到一个确认标签页，确认完自动关闭并切回当前页面。
-        启动后可直接在这里输主密码解锁；需安装版（开发模式未注册协议）。
-      </p>
+      <p class="muted" style="margin: 6px 0 0" data-i18n="pop.launchHint"></p>
     </div>
 
     <!-- 未配对 -->
     <div id="pair" class="hidden">
-      <p class="muted" id="pairHint">
-        把 KPVault「设置 → 浏览器填充」里的令牌粘贴到这里（64 个字符，无空格）。
-      </p>
-      <input id="token" placeholder="配对令牌（64 个字符）" spellcheck="false" />
+      <p class="muted" id="pairHint" data-i18n="pop.pairHint"></p>
+      <input id="token" data-i18n-placeholder="pop.tokenPlaceholder" placeholder="配对令牌（64 个字符）" spellcheck="false" />
       <div class="row">
-        <button class="primary" id="saveToken">保存并连接</button>
-        <button id="cancelPair" class="hidden">返回</button>
+        <button class="primary" id="saveToken" data-i18n="pop.saveAndConnect">保存并连接</button>
+        <button id="cancelPair" class="hidden" data-i18n="pop.back">返回</button>
       </div>
       <p class="muted">
-        端口 <input id="port" style="width: 80px" value="47823" />
-        （应用端口固定，默认 47823，以「设置 → 浏览器填充」显示的为准；连不上时会自动探测修正）
+        <span data-i18n="pop.portLabel">端口</span> <input id="port" style="width: 80px" value="47823" />
+        <span data-i18n="pop.portHint"></span>
       </p>
     </div>
 
@@ -262,30 +256,31 @@
 
     <!-- 已配对：列表 + 搜索 + tab -->
     <div id="browser" class="hidden">
-      <input id="search" placeholder="搜索名称 / 用户名 / 域名 / 分组" spellcheck="false" />
+      <input id="search" data-i18n-placeholder="pop.searchPlaceholder" placeholder="搜索名称 / 用户名 / 域名 / 分组" spellcheck="false" />
 
       <div class="tabs" id="tabs">
-        <button data-tab="matched">已匹配<em id="nMatched"></em></button>
-        <button data-tab="all">全部</button>
-        <button data-tab="fav">收藏</button>
-        <button data-tab="recent">最近</button>
+        <button data-tab="matched"><span data-i18n="pop.tabMatched">已匹配</span><em id="nMatched"></em></button>
+        <button data-tab="all" data-i18n="pop.tabAll">全部</button>
+        <button data-tab="fav" data-i18n="pop.tabFav">收藏</button>
+        <button data-tab="recent" data-i18n="pop.tabRecent">最近</button>
       </div>
 
       <div id="list"></div>
 
       <div class="row">
-        <button id="sync">刷新列表</button>
-        <button id="savePage" title="读取当前页面表单里的账号密码并保存">保存此页登录</button>
+        <button id="sync" data-i18n="pop.sync">刷新列表</button>
+        <button id="savePage" data-i18n-title="pop.savePageTitle" data-i18n="pop.savePage">保存此页登录</button>
       </div>
       <p class="muted" id="cacheMeta" style="margin: 6px 0 0"></p>
 
-      <label class="check" title="点条目时如果应用没运行，自动把它启动起来（关掉就只提示，不拉起）">
+      <label class="check" data-i18n-title="pop.autoLaunchTitle">
         <input type="checkbox" id="autoLaunch" />
-        <span>连不上时自动启动 KPVault</span>
+        <span data-i18n="pop.autoLaunch">连不上时自动启动 KPVault</span>
       </label>
     </div>
 
     <script src="common.js"></script>
+    <script src="i18n.js"></script>
     <script src="unlock-ui.js"></script>
     <script src="popup.js"></script>
   </body>

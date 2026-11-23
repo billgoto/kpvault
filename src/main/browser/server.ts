@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { generatePassword as makePassword } from '../../shared/password'
 import type { EntrySummary } from '../../shared/types'
+import { langOf, runWithLang, t } from '../i18n'
 
 /**
  * 浏览器填充的本地桥（v1.13 方案变更）。
@@ -222,7 +223,7 @@ export interface StartBridgeOptions {
  */
 export async function startBridge(deps: BrowserBridgeDeps, opts: StartBridgeOptions): Promise<BridgeHandle> {
   const token = (opts.token ?? '').trim()
-  if (!token) throw new Error('配对令牌为空，无法启动本地桥（请在设置页点「更换」生成）')
+  if (!token) throw new Error(t('bridgeMsg.noTokenToStart'))
   const preferredPort = opts.preferredPort ?? DEFAULT_BRIDGE_PORT
   const log = deps.log ?? ((m: string) => console.warn('[browser]', m))
 
@@ -247,7 +248,7 @@ export async function startBridge(deps: BrowserBridgeDeps, opts: StartBridgeOpti
     // 1) Origin 必须是扩展
     if (!allowOrigin) {
       log(`拒绝非扩展来源：${origin ?? '(无 Origin)'}`)
-      json(res, 403, { ok: false, code: 'BAD_ORIGIN', message: '只接受浏览器扩展的请求' })
+      json(res, 403, { ok: false, code: 'BAD_ORIGIN', message: t('bridge.badOrigin') })
       return
     }
 
@@ -256,7 +257,7 @@ export async function startBridge(deps: BrowserBridgeDeps, opts: StartBridgeOpti
     const provided = auth.startsWith('Bearer ') ? auth.slice(7).trim() : ''
     if (provided.length !== token.length || provided !== token) {
       log('拒绝：token 不匹配')
-      json(res, 401, { ok: false, code: 'BAD_TOKEN', message: '令牌无效，请在扩展里重新配对' }, allowOrigin)
+      json(res, 401, { ok: false, code: 'BAD_TOKEN', message: t('bridge.badToken') }, allowOrigin)
       return
     }
 
@@ -264,7 +265,7 @@ export async function startBridge(deps: BrowserBridgeDeps, opts: StartBridgeOpti
     try {
       body = JSON.parse(await readBody(req)) as RpcRequest
     } catch {
-      json(res, 400, { ok: false, code: 'BAD_BODY', message: '请求体不是合法 JSON' }, allowOrigin)
+      json(res, 400, { ok: false, code: 'BAD_BODY', message: t('bridge.badBody') }, allowOrigin)
       return
     }
 
@@ -278,7 +279,7 @@ export async function startBridge(deps: BrowserBridgeDeps, opts: StartBridgeOpti
        * 这些 message 本来就是给用户看的中文文案（`ERROR_MESSAGE` / runWrite），不含路径细节。
        */
       const raw = err instanceof Error ? err.message : String(err)
-      const message = (raw || '本地处理失败').slice(0, 200)
+      const message = (raw || t('bridge.fallback')).slice(0, 200)
       const code = typeof (err as { code?: unknown })?.code === 'string' ? String((err as { code: string }).code) : 'INTERNAL'
       log(`处理失败（${body.type ?? '?'}）：${raw}`)
       json(res, 200, { ok: false, code, message }, allowOrigin)
@@ -321,20 +322,20 @@ export async function startBridge(deps: BrowserBridgeDeps, opts: StartBridgeOpti
         if (deps.isUnlocked()) return { ok: true, locked: false, already: true }
 
         const password = typeof body.password === 'string' ? body.password : ''
-        if (!password) return { ok: false, code: 'BAD_BODY', message: '主密码不能为空' }
-        if (password.length > 256) return { ok: false, code: 'BAD_BODY', message: '主密码过长' }
+        if (!password) return { ok: false, code: 'BAD_BODY', message: t('bridge.emptyMasterPassword') }
+        if (password.length > 256) return { ok: false, code: 'BAD_BODY', message: t('bridge.masterPasswordTooLong') }
 
         const r = await deps.unlock(password)
         if (!r.ok) {
           // 只记错误码，绝不记密码本身
           log(`扩展请求解锁失败：${r.code ?? 'UNKNOWN'}`)
-          return { ok: false, code: r.code ?? 'UNLOCK_FAILED', message: r.message ?? '解锁失败' }
+          return { ok: false, code: r.code ?? 'UNLOCK_FAILED', message: r.message ?? t('bridge.unlockFailed') }
         }
         return { ok: true, locked: false }
       }
 
       case 'query': {
-        if (!deps.isUnlocked()) return { ok: false, code: 'LOCKED', message: 'KPVault 已锁定' }
+        if (!deps.isUnlocked()) return { ok: false, code: 'LOCKED', message: t('bridge.locked') }
         const url = String(body.url ?? '')
         const items = matchEntries(deps.getEntries(), url).map((e) => ({
           path: e.path,
@@ -352,15 +353,15 @@ export async function startBridge(deps: BrowserBridgeDeps, opts: StartBridgeOpti
        * 扩展保留旧缓存继续显示（用户明确要求"锁定后缓存留着"），只是填充前会提示先解锁。
        */
       case 'index': {
-        if (!deps.isUnlocked()) return { ok: false, code: 'LOCKED', message: 'KPVault 已锁定' }
+        if (!deps.isUnlocked()) return { ok: false, code: 'LOCKED', message: t('bridge.locked') }
         return { ok: true, ...deps.getIndex() }
       }
 
       case 'reveal': {
-        if (!deps.isUnlocked()) return { ok: false, code: 'LOCKED', message: 'KPVault 已锁定' }
+        if (!deps.isUnlocked()) return { ok: false, code: 'LOCKED', message: t('bridge.locked') }
         const path = String(body.path ?? '')
         const entry = deps.getEntries().find((e) => e.path === path)
-        if (!entry) return { ok: false, code: 'NOT_FOUND', message: '条目不存在' }
+        if (!entry) return { ok: false, code: 'NOT_FOUND', message: t('bridge.entryNotFound') }
 
         const allowed = await deps.confirm({
           kind: 'reveal',
@@ -368,7 +369,7 @@ export async function startBridge(deps: BrowserBridgeDeps, opts: StartBridgeOpti
           url: body.url,
           username: entry.username,
         })
-        if (!allowed) return { ok: false, code: 'DENIED', message: '用户拒绝了本次请求' }
+        if (!allowed) return { ok: false, code: 'DENIED', message: t('bridge.denied') }
 
         const password = await deps.revealPassword(path)
         return { ok: true, password, username: entry.username ?? '' }
@@ -386,14 +387,14 @@ export async function startBridge(deps: BrowserBridgeDeps, opts: StartBridgeOpti
        * 不弹确认 —— 它本来就在扩展的缓存里躺着。
        */
       case 'copy': {
-        if (!deps.isUnlocked()) return { ok: false, code: 'LOCKED', message: 'KPVault 已锁定' }
+        if (!deps.isUnlocked()) return { ok: false, code: 'LOCKED', message: t('bridge.locked') }
         const path = String(body.path ?? '')
         const entry = deps.getEntries().find((e) => e.path === path)
-        if (!entry) return { ok: false, code: 'NOT_FOUND', message: '条目不存在' }
+        if (!entry) return { ok: false, code: 'NOT_FOUND', message: t('bridge.entryNotFound') }
 
         if (body.field === 'username') {
           const username = entry.username ?? ''
-          if (!username) return { ok: false, code: 'EMPTY', message: '这个条目没有用户名' }
+          if (!username) return { ok: false, code: 'EMPTY', message: t('bridge.noUsername') }
           await deps.copyText(username)
           log(`已复制用户名：${entry.title}`)
           return { ok: true, field: 'username' }
@@ -405,10 +406,10 @@ export async function startBridge(deps: BrowserBridgeDeps, opts: StartBridgeOpti
           url: body.url,
           username: entry.username,
         })
-        if (!allowed) return { ok: false, code: 'DENIED', message: '用户拒绝了本次请求' }
+        if (!allowed) return { ok: false, code: 'DENIED', message: t('bridge.denied') }
 
         const password = await deps.revealPassword(path)
-        if (!password) return { ok: false, code: 'EMPTY', message: '这个条目没有密码' }
+        if (!password) return { ok: false, code: 'EMPTY', message: t('bridge.noPassword') }
         await deps.copyText(password)
         log(`已复制密码：${entry.title}`)
         return { ok: true, field: 'password' }
@@ -427,7 +428,7 @@ export async function startBridge(deps: BrowserBridgeDeps, opts: StartBridgeOpti
        *      不向调用方返回任何库里的明文，跟 `reveal` 的性质不同。
        */
       case 'saveCheck': {
-        if (!deps.isUnlocked()) return { ok: false, code: 'LOCKED', message: 'KPVault 已锁定' }
+        if (!deps.isUnlocked()) return { ok: false, code: 'LOCKED', message: t('bridge.locked') }
         const url = String(body.url ?? '')
         const username = String(body.username ?? '')
         const items = matchEntries(deps.getEntries(), url)
@@ -455,11 +456,11 @@ export async function startBridge(deps: BrowserBridgeDeps, opts: StartBridgeOpti
       }
 
       case 'save': {
-        if (!deps.isUnlocked()) return { ok: false, code: 'LOCKED', message: 'KPVault 已锁定' }
+        if (!deps.isUnlocked()) return { ok: false, code: 'LOCKED', message: t('bridge.locked') }
         const url = String(body.url ?? '')
         const username = String(body.username ?? '')
         const password = String(body.password ?? '')
-        if (!password) return { ok: false, code: 'BAD_BODY', message: '密码为空' }
+        if (!password) return { ok: false, code: 'BAD_BODY', message: t('bridge.emptyPassword') }
 
         // `save` 不再弹确认框：这是用户在扩展弹窗里**主动点「保存当前登录」**触发的，
         // 再问一次只是重复确认。它也不泄露信息（密码是用户自己填进去的），
@@ -480,13 +481,19 @@ export async function startBridge(deps: BrowserBridgeDeps, opts: StartBridgeOpti
       }
 
       default:
-        return { ok: false, code: 'BAD_TYPE', message: `未知的 type：${String(body.type)}` }
+        return { ok: false, code: 'BAD_TYPE', message: t('bridge.badType', { type: String(body.type) }) }
     }
   }
 
   // 只绑定回环地址：不暴露到局域网
   const s = createServer((req, res) => {
-    void handler(req, res)
+    /**
+     * 语言由**请求方**决定，不用应用当前语言：扩展跟浏览器走，应用跟系统/设置走，
+     * 两者可以不一样（中文应用 + 英文浏览器）。扩展在每个请求上带 `Accept-Language`。
+     * 用 `runWithLang`（AsyncLocalStorage）而不是全局变量：handler 是并发的。
+     */
+    const lang = langOf(String(req.headers['accept-language'] ?? ''))
+    void runWithLang(lang, () => handler(req, res))
   })
   // 用对象承载错误：赋值发生在 Promise 回调里，直接 let 会被 TS 控制流窄化成 never
   const bind: { err: NodeJS.ErrnoException | null } = { err: null }
@@ -502,9 +509,8 @@ export async function startBridge(deps: BrowserBridgeDeps, opts: StartBridgeOpti
     const occupied = bind.err?.code === 'EADDRINUSE'
     const err = new Error(
       occupied
-        ? `端口 ${preferredPort} 已被占用：通常是还有另一个 KPVault 进程在跑（托盘里退出即可）；` +
-            '也可能是别的程序占了端口，请在应用设置里确认端口并与扩展保持一致'
-        : `无法监听端口 ${preferredPort}（${bind.err?.code ?? '未知错误'}）：${bind.err?.message ?? ''}`,
+        ? t('bridgeMsg.portInUse', { port: preferredPort })
+        : t('bridgeMsg.bindFailed', { port: preferredPort, code: bind.err?.code ?? t('common.unknownError'), message: bind.err?.message ?? '' }),
     ) as Error & { code?: string }
     err.code = occupied ? 'PORT_IN_USE' : 'PORT_BIND_FAILED'
     throw err

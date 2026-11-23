@@ -2,6 +2,7 @@ import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { toPlain } from '../api/plain'
 import { useUiStore } from './ui'
+import { t } from '../i18n'
 import { RECYCLE_RE } from '../../../shared/recycle'
 import type { EntryDetail, EntrySummary, NewEntry } from '../../../shared/types'
 
@@ -160,14 +161,14 @@ export const useEntryStore = defineStore('entry', () => {
     confirmDelete.value = false
     loadingPath.value = e.path
     try {
-      await ui.runAction('load', `正在读取「${e.title}」…`, async () => {
+      await ui.runAction('load', t('entry.loading', { title: e.title }), async () => {
         const r = await window.api.vault.show(e.path, false)
         if (token !== selectToken) return // 用户已切到别的条目，丢弃这次结果
         if (r.ok && r.detail) detail.value = r.detail
-        else ui.error = r.message ?? '读取失败'
+        else ui.error = r.message ?? t('entry.loadFailed')
       })
     } catch (err) {
-      if (token === selectToken) ui.error = err instanceof Error ? err.message : '读取失败'
+      if (token === selectToken) ui.error = err instanceof Error ? err.message : t('entry.loadFailed')
     } finally {
       if (token === selectToken) loadingPath.value = ''
     }
@@ -197,19 +198,19 @@ export const useEntryStore = defineStore('entry', () => {
     ui.error = ''
     try {
       if (mode.value === 'new') {
-        await ui.runAction('save', '正在写入并重建索引（写前已备份）…', async () => {
+        await ui.runAction('save', t('entry.saveProgress'), async () => {
           // 必须展开成普通对象：form 是 ref 的响应式 Proxy，直接传 IPC 会抛
           // "An object could not be cloned."，且不会自动显示，表现为点了没反应
           const r = await window.api.vault.add(toPlain(form.value))
           if (!r.ok) {
-            ui.error = r.message ?? '保存失败'
+            ui.error = r.message ?? t('entry.saveFailed')
             return
           }
           entries.value = r.entries ?? entries.value
           // 新建的条目落在可能收起的分组里，不收起来用户会以为"没保存成功"
           expandGroup(form.value.group)
           resetView()
-          ui.flash('已创建')
+          ui.flash(t('entry.created'))
         })
       } else if (mode.value === 'edit' && detail.value) {
         const cur = detail.value
@@ -224,10 +225,10 @@ export const useEntryStore = defineStore('entry', () => {
           mode.value = 'view'
           return
         }
-        await ui.runAction('save', '正在保存（写前已备份）…', async () => {
+        await ui.runAction('save', t('entry.editProgress'), async () => {
           const r = await window.api.vault.edit(cur.path, patch)
           if (!r.ok) {
-            ui.error = r.message ?? '保存失败'
+            ui.error = r.message ?? t('entry.saveFailed')
             return
           }
           entries.value = r.entries ?? entries.value
@@ -236,28 +237,28 @@ export const useEntryStore = defineStore('entry', () => {
           resetView()
           const again = entries.value.find((x) => x.path === keep || x.title === keepTitle)
           if (again) await selectEntry(again)
-          ui.flash('已保存')
+          ui.flash(t('entry.saved'))
         })
       }
     } catch (err) {
       // 兜底：IPC 层异常（如对象不可克隆）不会走 r.ok 分支，必须在这里显示
-      ui.error = err instanceof Error ? err.message : '保存失败（未知错误）'
+      ui.error = err instanceof Error ? err.message : t('entry.saveFailedUnknown')
     }
   }
 
   async function copyPassword(e: EntrySummary | null): Promise<void> {
     if (!e) return
     try {
-      await ui.runAction('copy', '正在读取密码…', async () => {
+      await ui.runAction('copy', t('entry.copyProgress'), async () => {
         const r = await window.api.vault.copyPassword(e.path)
         if (!r.ok) {
-          ui.error = r.message ?? '复制失败'
+          ui.error = r.message ?? t('entry.copyFailed')
           return
         }
-        ui.flash('密码已复制，25 秒后自动清除')
+        ui.flash(t('entry.pwCopied'))
       })
     } catch (err) {
-      ui.error = err instanceof Error ? err.message : '复制失败'
+      ui.error = err instanceof Error ? err.message : t('entry.copyFailed')
     }
   }
 
@@ -270,17 +271,17 @@ export const useEntryStore = defineStore('entry', () => {
       return
     }
     try {
-      await ui.runAction('reveal', '正在解密密码…', async () => {
+      await ui.runAction('reveal', t('entry.revealProgress'), async () => {
         const r = await window.api.vault.show(cur.path, true)
         if (r.ok && r.detail?.password !== undefined) {
           plainPassword.value = r.detail.password
           showPassword.value = true
         } else {
-          ui.error = r.message ?? '读取密码失败'
+          ui.error = r.message ?? t('entry.readFailed')
         }
       })
     } catch (err) {
-      ui.error = err instanceof Error ? err.message : '读取密码失败'
+      ui.error = err instanceof Error ? err.message : t('entry.readFailed')
     }
   }
 
@@ -288,18 +289,18 @@ export const useEntryStore = defineStore('entry', () => {
     const cur = detail.value
     if (!cur) return
     try {
-      await ui.runAction('delete', '正在删除（写前已备份）…', async () => {
+      await ui.runAction('delete', t('entry.deleteProgress'), async () => {
         const r = await window.api.vault.remove(cur.path)
         if (!r.ok) {
-          ui.error = r.message ?? '删除失败'
+          ui.error = r.message ?? t('entry.deleteFailed')
           return
         }
         entries.value = r.entries ?? entries.value
         resetView()
-        ui.flash('已删除（进了回收站）')
+        ui.flash(t('entry.deleted'))
       })
     } catch (err) {
-      ui.error = err instanceof Error ? err.message : '删除失败'
+      ui.error = err instanceof Error ? err.message : t('entry.deleteFailed')
     } finally {
       confirmDelete.value = false
     }
@@ -308,23 +309,23 @@ export const useEntryStore = defineStore('entry', () => {
   async function searchNotes(): Promise<void> {
     const term = query.value.trim()
     if (!term) {
-      ui.error = '请先输入关键词再搜备注'
+      ui.error = t('entry.searchNeedTerm')
       return
     }
     ui.error = ''
     try {
-      await ui.runAction('search', '正在搜索备注（会解密一次）…', async () => {
+      await ui.runAction('search', t('entry.searchProgress'), async () => {
         const r = await window.api.vault.search(term)
         if (!r.ok) {
-          ui.error = r.message ?? '搜索失败'
+          ui.error = r.message ?? t('entry.searchFailed')
           return
         }
         notesHits.value = r.paths ?? []
         notesTruncated.value = r.truncated ?? false
-        ui.flash(notesHits.value.length > 0 ? `备注命中 ${notesHits.value.length} 条` : '备注里没有命中')
+        ui.flash(notesHits.value.length > 0 ? t('entry.notesHit', { n: notesHits.value.length }) : t('entry.notesNoHit'))
       })
     } catch (err) {
-      ui.error = err instanceof Error ? err.message : '搜索失败'
+      ui.error = err instanceof Error ? err.message : t('entry.searchFailed')
     }
   }
 
@@ -339,8 +340,8 @@ export const useEntryStore = defineStore('entry', () => {
     prompt.value = {
       mode: 'createGroup',
       value: base,
-      title: '新建分组',
-      hint: '用 / 分隔层级，如 Work/邮箱。父级不存在会自动逐级创建。',
+      title: t('entry.promptNewGroup'),
+      hint: t('entry.promptNewGroupHint'),
     }
   }
 
@@ -349,8 +350,8 @@ export const useEntryStore = defineStore('entry', () => {
       mode: 'renameGroup',
       value: group,
       fromGroup: group,
-      title: `重命名分组「${group}」`,
-      hint: 'CLI 没有重命名命令，会逐条把条目搬到新名字下（每条约 1 秒），条目多时需要等待。',
+      title: t('entry.promptRename', { group }),
+      hint: t('entry.promptRenameHint'),
     }
   }
 
@@ -361,8 +362,8 @@ export const useEntryStore = defineStore('entry', () => {
       mode: 'moveEntry',
       value: group,
       entryPath: entry.path,
-      title: `移动「${entry.title}」`,
-      hint: '填目标分组；留空表示根组，组不存在会自动创建。',
+      title: t('entry.promptMove', { title: entry.title }),
+      hint: t('entry.promptMoveHint'),
     }
   }
 
@@ -371,7 +372,7 @@ export const useEntryStore = defineStore('entry', () => {
     if (!p) return
     ui.error = ''
     try {
-      await ui.runAction('group', p.mode === 'createGroup' ? '正在创建分组…' : '正在移动条目…', async () => {
+      await ui.runAction('group', p.mode === 'createGroup' ? t('entry.createGroupProgress') : t('entry.moveProgress'), async () => {
         const r =
           p.mode === 'createGroup'
             ? await window.api.vault.createGroup({ groupPath: p.value })
@@ -379,7 +380,7 @@ export const useEntryStore = defineStore('entry', () => {
               ? await window.api.vault.renameGroup({ fromGroup: p.fromGroup ?? '', toGroup: p.value })
               : await window.api.vault.moveEntry({ entryPath: p.entryPath ?? '', targetGroup: p.value })
         if (!r.ok) {
-          ui.error = r.message ?? '操作失败'
+          ui.error = r.message ?? t('entry.opFailed')
           return
         }
         entries.value = r.entries ?? entries.value
@@ -411,7 +412,7 @@ export const useEntryStore = defineStore('entry', () => {
             if (again) await selectEntry(again)
             else resetView()
           }
-          ui.flash(`已重命名为「${p.value}」`)
+          ui.flash(t('entry.renamed', { name: p.value }))
         } else if (p.mode === 'moveEntry' && p.entryPath && detail.value?.path === p.entryPath) {
           // 移动的是当前查看的条目时，路径已变，按标题找回并刷新详情
           const title = detail.value.title
@@ -421,11 +422,11 @@ export const useEntryStore = defineStore('entry', () => {
         }
 
         if (p.mode !== 'renameGroup') {
-          ui.flash(p.mode === 'createGroup' ? '分组已创建' : '已移动')
+          ui.flash(p.mode === 'createGroup' ? t('entry.groupCreated') : t('entry.moved'))
         }
       })
     } catch (err) {
-      ui.error = err instanceof Error ? err.message : '操作失败'
+      ui.error = err instanceof Error ? err.message : t('entry.opFailed')
     }
   }
 
@@ -439,18 +440,18 @@ export const useEntryStore = defineStore('entry', () => {
     if (!c) return
     ui.error = ''
     try {
-      await ui.runAction('group', '正在删除分组…', async () => {
+      await ui.runAction('group', t('entry.deleteGroupProgress'), async () => {
         const r = await window.api.vault.removeGroup({ groupPath: c.group })
         if (!r.ok) {
-          ui.error = r.message ?? '删除失败'
+          ui.error = r.message ?? t('entry.deleteFailed')
           return
         }
         entries.value = r.entries ?? entries.value
         if (detail.value?.path.startsWith(`${c.group}/`)) resetView()
-        ui.flash(c.count > 0 ? `分组已删除，${c.count} 条进了回收站` : '分组已删除')
+        ui.flash(c.count > 0 ? t('entry.groupDeletedMany', { n: c.count }) : t('entry.groupDeleted'))
       })
     } catch (err) {
-      ui.error = err instanceof Error ? err.message : '删除失败'
+      ui.error = err instanceof Error ? err.message : t('entry.deleteFailed')
     } finally {
       confirmGroup.value = null
     }

@@ -10,7 +10,7 @@
  * 也**不保持长连接**，每次请求现建 fetch。
  */
 
-importScripts('common.js')
+importScripts('common.js', 'i18n.js')
 
 /**
  * `autoLaunch`（v0.3.5）：点条目发现应用没启动时，是否自动拉起。
@@ -53,7 +53,11 @@ async function request(port, token, type, payload, timeoutMs = 0) {
   const ctrl = new AbortController()
   const timer = timeoutMs > 0 ? setTimeout(() => ctrl.abort(), timeoutMs) : null
   try {
-    const headers = { 'Content-Type': 'application/json' }
+    /**
+     * 语言由**浏览器**决定，不是应用界面语言：中文应用 + 英文浏览器时，
+     * 应用返回的错误文案必须是英文。主进程按这个头逐请求求值（AsyncLocalStorage）。
+     */
+    const headers = { 'Content-Type': 'application/json', 'Accept-Language': KP_LANG }
     if (token) headers.Authorization = `Bearer ${token}`
     const res = await fetch(`http://127.0.0.1:${port}/rpc`, {
       method: 'POST',
@@ -124,7 +128,7 @@ async function recoverPort(currentPort) {
 async function rpcOnce(type, payload = {}) {
   const { port, token } = await getConfig()
   if (!token) {
-    return { ok: false, code: 'NO_TOKEN', message: '还没有配对：请在扩展弹窗里粘贴 KPVault 设置页的令牌' }
+    return { ok: false, code: 'NO_TOKEN', message: KP_T('bg.noToken') }
   }
 
   let r
@@ -139,15 +143,15 @@ async function rpcOnce(type, payload = {}) {
       code: 'OFFLINE',
       ...(found ? { portFixed: found } : {}),
       message: found
-        ? `连不上 127.0.0.1:${port}，但检测到 KPVault 桥在端口 ${found}，已自动改好端口，请点「刷新列表」重试`
-        : `连不上本机应用（127.0.0.1:${port}）：应用没运行时点「启动 KPVault」；已运行则检查「设置 → 浏览器填充」里本地桥是否启用、端口是否一致`,
+        ? KP_T('bg.portFixed', { port, found })
+        : KP_T('bg.unreachable', { port }),
     }
   }
 
   if (r.status === 401) {
-    return { ok: false, code: 'BAD_TOKEN', message: '令牌无效，请重新配对' }
+    return { ok: false, code: 'BAD_TOKEN', message: KP_T('bg.badToken') }
   }
-  return r.body ?? { ok: false, code: 'BAD_RESPONSE', message: '本机应用返回了非 JSON 响应' }
+  return r.body ?? { ok: false, code: 'BAD_RESPONSE', message: KP_T('bg.badResponse') }
 }
 
 /**
@@ -173,7 +177,7 @@ async function rpc(type, payload = {}) {
   }
   return {
     ...first,
-    message: '条目不存在（可能已被重命名或删除）：点扩展图标 →「刷新列表」同步后再试',
+    message: KP_T('bg.entryGone'),
   }
 }
 
@@ -252,7 +256,7 @@ async function launchApp() {
     return {
       ok: false,
       code: 'LAUNCH_BLOCKED',
-      message: '浏览器没能调用 kpvault:// 协议：请确认安装的是带注册表的安装版（开发模式无效）。',
+      message: KP_T('bg.protocolFailed'),
     }
   }
 
@@ -280,7 +284,7 @@ async function launchApp() {
     if (hello?.ok) {
       await finishLaunch(tabId, prevTabId)
       const locked = Boolean(hello.locked)
-      return { ok: true, locked, message: locked ? 'KPVault 已启动，等待解锁' : 'KPVault 已启动' }
+      return { ok: true, locked, message: locked ? KP_T('bg.startedWaiting') : KP_T('bg.started') }
     }
     // 存量配置里的端口可能还停在漂移后的值（v1.45 前的老版本写进过 config）：
     // 每 2 秒顺手探一次，命中即写回 storage，下一轮 rpc 就用新端口
@@ -299,16 +303,14 @@ async function launchApp() {
       ok: false,
       code: 'LAUNCH_DECLINED',
       message:
-        '没能启动：那个「打开 KPVault？」确认框还没点。点「打开」即可（勾上「始终允许」以后不再问）；' +
-        '若根本看不到确认框，说明当前不是安装版（开发模式、绿色版没有注册 kpvault:// 协议）。',
+        KP_T('bg.confirmNotClicked'),
     }
   }
   return {
     ok: false,
     code: 'LAUNCH_TIMEOUT',
     message:
-      '已请求启动，但 20 秒内连不上。应用可能还在启动，请稍后重试；' +
-      '若应用已在运行，检查「设置 → 浏览器填充」里本地桥是否启用、端口是否与扩展一致（默认 47823）。',
+      KP_T('bg.startTimeout'),
   }
 }
 
@@ -326,21 +328,20 @@ let bringUpInFlight = null
 async function ensureBridge({ manual = false } = {}) {
   const { token, autoLaunch } = await getConfig()
   if (!token) {
-    return { ok: false, code: 'NO_TOKEN', message: '还没有配对：请在扩展弹窗里粘贴 KPVault 设置页的令牌' }
+    return { ok: false, code: 'NO_TOKEN', message: KP_T('bg.noToken') }
   }
 
   const hello = await rpc('hello')
   if (hello?.ok) return { ok: true, locked: Boolean(hello.locked) }
   if (hello?.code !== 'OFFLINE') {
-    return hello || { ok: false, code: 'BAD_RESPONSE', message: '本机应用返回了非 JSON 响应' }
+    return hello || { ok: false, code: 'BAD_RESPONSE', message: KP_T('bg.badResponse') }
   }
   if (!autoLaunch && !manual) {
     return {
       ok: false,
       code: 'OFFLINE',
       message:
-        '连不上本机应用（应用没运行），且「连不上时自动启动」已关闭。' +
-        '请手动打开 KPVault，或在扩展弹窗里点「启动 KPVault」。',
+        KP_T('bg.autoLaunchOff'),
     }
   }
 
@@ -377,7 +378,7 @@ async function waitForUnlock(timeoutMs = UNLOCK_WAIT_MS) {
     ok: false,
     code: 'UNLOCK_TIMEOUT',
     message:
-      'KPVault 已启动，但 90 秒内没有解锁。请到 KPVault 窗口输入主密码，然后重新点一次账号。',
+      KP_T('bg.unlockTimeout'),
   }
 }
 
@@ -413,7 +414,7 @@ async function syncIndex(force = false) {
   const hello = await rpc('hello')
   if (!hello?.ok) return { ...hello, ok: false }
   if (hello.locked) {
-    return { ok: false, code: 'LOCKED', locked: true, message: 'KPVault 已锁定，缓存保持不变' }
+    return { ok: false, code: 'LOCKED', locked: true, message: KP_T('bg.locked') }
   }
 
   const current = await readCache()
@@ -608,13 +609,13 @@ function buildContextMenus() {
       chrome.contextMenus.create({
         id: MENU_FILL_USER,
         parentId: MENU_ROOT,
-        title: '填入账号',
+        title: KP_T('bg.menuFillUsername'),
         contexts: ['editable'],
       })
       chrome.contextMenus.create({
         id: MENU_FILL_PASS,
         parentId: MENU_ROOT,
-        title: '填入密码',
+        title: KP_T('bg.menuFillPassword'),
         contexts: ['editable'],
       })
     })
@@ -692,14 +693,14 @@ async function handleMenuClick(info, tab) {
 
   const cache = await readCache()
   if (!cache || !cache.entries) {
-    await toastInPage(tabId, '还没有账号缓存：点扩展图标解锁一次后再试', true)
+    await toastInPage(tabId, KP_T('bg.noCache'), true)
     return
   }
 
   const items = KP.matchEntries(cache.entries, url).slice(0, 20)
   if (items.length === 0) {
-    const host = KP.pageHost(url) || '当前页面'
-    await toastInPage(tabId, `${host} 没有匹配的条目`, true)
+    const host = KP.pageHost(url) || KP_T('bg.currentPage')
+    await toastInPage(tabId, KP_T('bg.hostNoMatch', { host }), true)
     return
   }
 
@@ -712,11 +713,11 @@ async function handleMenuClick(info, tab) {
     })
   } catch {
     // 页面脚本没接上（扩展重载前就打开的页面）：这是右键菜单最想补的场景，必须说清楚
-    await toastInPage(tabId, '页面脚本没连上：刷新这个页面后重试', true)
+    await toastInPage(tabId, KP_T('bg.scriptUnreachable'), true)
     return
   }
 
-  if (res && res.ok === false) await toastInPage(tabId, res.message || '填入失败', true)
+  if (res && res.ok === false) await toastInPage(tabId, res.message || KP_T('bg.fillFailed'), true)
 }
 
 /* ---------------- 消息路由 ---------------- */
@@ -780,7 +781,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         case 'openUnlock': {
           const tabId = sender && sender.tab && sender.tab.id
           if (!tabId) {
-            sendResponse({ ok: false, code: 'NO_TAB', message: '没有拿到发起解锁的页面' })
+            sendResponse({ ok: false, code: 'NO_TAB', message: KP_T('bg.noTab') })
             return
           }
           const p = msg.payload || {}

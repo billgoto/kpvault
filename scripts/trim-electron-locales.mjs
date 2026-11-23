@@ -2,7 +2,10 @@
  * 打包前裁掉 Electron 自带的语言包，只留中文。
  *
  * Electron 45 的 `locales/` 有 55 个 `.pak`，合计约 49 MB —— 占用不大但纯属浪费，
- * 本应用界面全中文，其余 54 个语言包永远不会被加载。
+ * 本应用只提供中文与英文两种界面，其余 53 个语言包永远不会被加载。
+ *
+ * 保留 **zh-CN 与 en-US**（v0.4 双语）：少一个，英文系统下 Chromium 自带的资源
+ * （DevTools、拼写检查菜单、内置 PDF 预览等）会缺串或回退。
  *
  * 为什么不只靠 electron-builder 的 `electronLanguages`：它是在生成 `win-unpacked`
  * **之后**去删这 54 个文件，而本机的安全策略对"单轮批量删除超过 50 个文件"会拦下来
@@ -16,7 +19,7 @@
 import { existsSync, readdirSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 
-const KEEP = new Set(['zh-CN.pak'])
+const KEEP = new Set(['zh-CN.pak', 'en-US.pak'])
 const dir = join(process.cwd(), 'node_modules', 'electron', 'dist', 'locales')
 
 if (!existsSync(dir)) {

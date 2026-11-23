@@ -1,0 +1,8 @@
+{
+  "appName": {
+    "message": "KPVault 填充"
+  },
+  "appDesc": {
+    "message": "从本机 KPVault 应用填充/保存密码（应用未运行时可从弹窗启动；可在弹窗里直接解锁）"
+  }
+}

@@ -1,4 +1,5 @@
 import type { BackupEntry } from '../../../shared/types'
+import { t } from '../i18n'
 
 /** 文件大小展示（备份/冲突副本列表用） */
 export function fmtSize(n: number): string {
@@ -21,7 +22,8 @@ export function fmtMs(ms: number): string {
 
 /** 备份来源标签 */
 export function reasonLabel(r: BackupEntry['reason']): string {
-  if (r === 'manual') return '手动'
-  if (r === 'pre-restore') return '恢复前快照'
-  return '自动（写前）'
+  if (r === 'manual') return t('format.reasonManual')
+  if (r === 'pre-restore') return t('format.reasonPreRestore')
+  if (r === 'before-merge') return t('format.reasonBeforeMerge')
+  return t('format.reasonAuto')
 }

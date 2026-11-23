@@ -1,6 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { BackupCheckState, BackupEntry } from '../../shared/types'
+import { t } from '../i18n'
 
 export interface BackupRef {
   id: string
@@ -54,7 +55,7 @@ export function listBackups(backupDir: string): BackupEntry[] {
 
 /** 手动备份：不参与自动轮转清理（§4.3.5） */
 export function backupNow(dbPath: string, backupDir: string): BackupRef {
-  if (!existsSync(dbPath)) throw new Error('数据库文件不存在，无法备份')
+  if (!existsSync(dbPath)) throw new Error(t('backupMsg.noVault'))
   mkdirSync(backupDir, { recursive: true })
   const id = stampId('manual')
   const target = join(backupDir, `${id}.kdbx`)
@@ -64,7 +65,7 @@ export function backupNow(dbPath: string, backupDir: string): BackupRef {
 
 /** 合并前的备份（§4.3.4 第 1 步）：失败就必须中止合并 */
 export function backupBeforeMerge(dbPath: string, backupDir: string): BackupRef {
-  if (!existsSync(dbPath)) throw new Error('数据库文件不存在，无法备份')
+  if (!existsSync(dbPath)) throw new Error(t('backupMsg.noVault'))
   mkdirSync(backupDir, { recursive: true })
   const id = stampId('before-merge')
   const target = join(backupDir, `${id}.kdbx`)
@@ -74,7 +75,7 @@ export function backupBeforeMerge(dbPath: string, backupDir: string): BackupRef 
 
 /** 恢复前把"当前状态"另存一份，避免恢复本身成为不可逆操作 */
 export function backupBeforeRestore(dbPath: string, backupDir: string): BackupRef {
-  if (!existsSync(dbPath)) throw new Error('数据库文件不存在，无法备份')
+  if (!existsSync(dbPath)) throw new Error(t('backupMsg.noVault'))
   mkdirSync(backupDir, { recursive: true })
   const id = stampId('pre-restore')
   const target = join(backupDir, `${id}.kdbx`)
@@ -87,7 +88,7 @@ export function backupBeforeRestore(dbPath: string, backupDir: string): BackupRe
  * 目录与库同盘的场景下这只能防"手滑写坏"，防不了整盘故障——异地镜像见 P2/G5。
  */
 export function backupBeforeWrite(dbPath: string, backupDir: string, keep = 20): BackupRef {
-  if (!existsSync(dbPath)) throw new Error('数据库文件不存在，无法备份')
+  if (!existsSync(dbPath)) throw new Error(t('backupMsg.noVault'))
   mkdirSync(backupDir, { recursive: true })
 
   const now = new Date()
@@ -129,8 +130,8 @@ export async function restoreFromBackup(
   backupPath: string,
   verify: (path: string) => Promise<boolean>,
 ): Promise<{ preRestoreId: string }> {
-  if (!existsSync(backupPath)) throw new Error('备份文件不存在')
-  if (!existsSync(dbPath)) throw new Error('当前数据库文件不存在')
+  if (!existsSync(backupPath)) throw new Error(t('backupMsg.fileMissingSrc'))
+  if (!existsSync(dbPath)) throw new Error(t('backupMsg.currentMissing'))
 
   const readable = await verify(backupPath)
   if (!readable) throw new Error('BACKUP_UNREADABLE')
@@ -225,9 +226,9 @@ export async function checkOneBackup(opts: {
   let error: string | undefined
   try {
     ok = await opts.verify(join(opts.backupDir, `${target.id}.kdbx`))
-    if (!ok) error = '该备份无法解密（可能已损坏，或当时用的是别的主密码）'
+    if (!ok) error = t('backupMsg.checkUnreadable')
   } catch (err) {
-    error = err instanceof Error ? err.message : '校验失败'
+    error = err instanceof Error ? err.message : t('backupMsg.checkFailed')
   }
 
   const state: BackupCheckState = {

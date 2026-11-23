@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import type { LanguageSetting } from '../../shared/i18n'
 
 export interface AppConfig {
   vaultPath: string | null
@@ -17,6 +18,12 @@ export interface AppConfig {
   update: { enabled: boolean; baseUrl: string; channel: string; checkIntervalMs: number }
   /** 关窗行为：默认最小化到托盘（§4.9），false 则直接退出 */
   window: { closeToTray: boolean }
+  /**
+   * 界面语言（v0.4）。
+   * `auto` = 跟随系统（`app.getLocale()`，`zh*` 显示中文，其余英文）；
+   * 扩展不走这里，它跟浏览器界面语言（见 browser-extension/i18n.js）。
+   */
+  ui: { language: LanguageSetting }
   /** 全局快捷键默认关闭：与系统/输入法冲突是常态（§4.9） */
   shortcuts: { globalToggle: boolean; accelerator: string }
   /**
@@ -77,6 +84,8 @@ const DEFAULTS: AppConfig = {
   // config.json 里已有的值一律以用户为准（load 中 parsed.update 覆盖 DEFAULTS）。
   update: { enabled: true, baseUrl: DEFAULT_UPDATE_BASE_URL, channel: 'latest', checkIntervalMs: 86_400_000 },
   window: { closeToTray: true },
+  // 默认跟随系统：中文系统开箱即中文，英文系统开箱即英文，不需要用户先改设置
+  ui: { language: 'auto' },
   shortcuts: { globalToggle: false, accelerator: 'CommandOrControl+Shift+Space' },
   browser: { enabled: true, tokenEnc: null, tokenPlain: false, port: 47823, confirmReveal: false },
   webdav: {
@@ -137,6 +146,7 @@ export class ConfigStore {
         cli: { ...DEFAULTS.cli, ...parsed.cli },
         update,
         window: { ...DEFAULTS.window, ...parsed.window },
+        ui: { ...DEFAULTS.ui, ...parsed.ui },
         shortcuts: { ...DEFAULTS.shortcuts, ...parsed.shortcuts },
         browser: { ...DEFAULTS.browser, ...parsed.browser },
       }
@@ -157,6 +167,7 @@ export class ConfigStore {
       cli: { ...this.data.cli, ...next.cli },
       update: { ...this.data.update, ...next.update },
       window: { ...this.data.window, ...next.window },
+      ui: { ...this.data.ui, ...next.ui },
       shortcuts: { ...this.data.shortcuts, ...next.shortcuts },
       browser: { ...this.data.browser, ...next.browser },
     }

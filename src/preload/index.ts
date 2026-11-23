@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import { CH } from '../shared/channels'
 import type { VaultApi } from '../shared/api'
+import type { Lang } from '../shared/i18n/types'
 import type {
   AppSettings, BackupCheckState, BackupList, BrowserBridgeState, ChangePasswordRequest, CliStatus, CsvExportResult,
   CsvImportPreview, CsvImportResult, MergeReport, SettingsPatch, SyncState, UpdateState, CreateRequest, EntryDetail,
@@ -19,10 +20,24 @@ const call = <R>(channel: string, ...args: unknown[]): Promise<R> =>
   ipcRenderer.invoke(channel, ...args)
 
 /**
+ * 首屏语言：**同步**取。挂载前就要知道语言，异步拿会先渲染一屏中文再跳变。
+ * 主进程那边（`ipc/index.ts` 的 `CH.appLang`）必须在窗口加载前注册好监听，
+ * 否则这里 sendSync 会一直等到超时。
+ */
+const initialLang: Lang = (() => {
+  try {
+    return ipcRenderer.sendSync(CH.appLang) === 'en' ? 'en' : 'zh'
+  } catch {
+    return 'zh'
+  }
+})()
+
+/**
  * 渲染进程唯一入口。
  * 只暴露白名单方法，不透出 ipcRenderer（§4.6）。
  */
 const api: VaultApi = {
+  uiLang: initialLang,
   cli: {
     status: (): Promise<CliStatus> => call(CH.cliStatus),
     detect: (): Promise<CliStatus> => call(CH.cliDetect),

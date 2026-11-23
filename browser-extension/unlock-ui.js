@@ -12,7 +12,7 @@ const KPUnlock = {
       const p = chrome.runtime.sendMessage({ scope: 'kpvault', type, payload })
       return p && typeof p.then === 'function' ? p : Promise.resolve(null)
     } catch {
-      return Promise.resolve({ ok: false, code: 'INTERNAL', message: '扩展上下文已失效' })
+      return Promise.resolve({ ok: false, code: 'INTERNAL', message: KP_T('unl.ctxGone') })
     }
   },
 
@@ -29,7 +29,7 @@ const KPUnlock = {
 
     const title = document.createElement('div')
     title.className = 'kp-unlock-title'
-    title.textContent = '解锁 KPVault'
+    title.textContent = KP_T('unl.title')
 
     const hint = document.createElement('div')
     hint.className = 'kp-unlock-hint'
@@ -38,7 +38,7 @@ const KPUnlock = {
     const pw = document.createElement('input')
     pw.className = 'kp-unlock-pw'
     pw.type = 'password'
-    pw.placeholder = '主密码'
+    pw.placeholder = KP_T('unl.masterPlaceholder')
     pw.autocomplete = 'off'
     pw.spellcheck = false
 
@@ -47,11 +47,11 @@ const KPUnlock = {
     const go = document.createElement('button')
     go.className = 'primary'
     go.type = 'button'
-    go.textContent = '解锁'
+    go.textContent = KP_T('unl.unlock')
     const cancel = document.createElement('button')
     cancel.className = 'kp-unlock-cancel hidden'
     cancel.type = 'button'
-    cancel.textContent = '返回列表'
+    cancel.textContent = KP_T('unl.back')
     row.append(go, cancel)
 
     const msg = document.createElement('div')
@@ -60,7 +60,7 @@ const KPUnlock = {
     const note = document.createElement('div')
     note.className = 'kp-unlock-note'
     note.textContent =
-      '密码只发给 127.0.0.1 上的本机应用做一次解密，不写入浏览器存储、不出本机；解锁要跑一次 KDF。'
+      KP_T('unl.hint')
 
     wrap.append(title, hint, pw, row, msg, note)
     container.appendChild(wrap)
@@ -81,21 +81,21 @@ const KPUnlock = {
       pw.value = ''
       msg.textContent = ''
       if (!password) {
-        msg.textContent = '请输入主密码'
+        msg.textContent = KP_T('unl.needPassword')
         pw.focus()
         return
       }
 
       busy = true
       go.disabled = true
-      go.textContent = '解锁中…'
+      go.textContent = KP_T('unl.unlocking')
       try {
         const r = await opts.onUnlock(password)
         if (!r || !r.ok) {
-          msg.textContent = (r && r.message) || '解锁失败'
+          msg.textContent = (r && r.message) || KP_T('unl.failed')
           busy = false
           go.disabled = false
-          go.textContent = '解锁'
+          go.textContent = KP_T('unl.unlock')
           pw.focus()
         }
         // 成功：保持"解锁中…"，由调用方负责切视图或关窗口
@@ -103,7 +103,7 @@ const KPUnlock = {
         msg.textContent = String((err && err.message) || err)
         busy = false
         go.disabled = false
-        go.textContent = '解锁'
+        go.textContent = KP_T('unl.unlock')
       }
     }
 

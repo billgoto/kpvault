@@ -24,10 +24,10 @@ async function saveAfterUnlock() {
     const r = await pageMessage('takeSaveIntent')
     intent = r && r.ok ? r.data : null
   } catch {
-    return { ok: false, message: '解锁成功，但页面脚本没连上（刷新页面后重试）' }
+    return { ok: false, message: KP_T('unl.pageGone') }
   }
   if (!intent || !intent.password) {
-    return { ok: false, message: '解锁成功，但这次要保存的内容已失效，请重新点保存' }
+    return { ok: false, message: KP_T('unl.saveStale') }
   }
 
   const saved = await KPUnlock.rpc('save', {
@@ -39,7 +39,7 @@ async function saveAfterUnlock() {
     path: intent.path || '',
   })
   if (!saved || !saved.ok) {
-    return { ok: false, message: (saved && saved.message) || '解锁成功，但保存失败' }
+    return { ok: false, message: (saved && saved.message) || KP_T('unl.saveFailed') }
   }
 
   try {
@@ -58,18 +58,18 @@ async function fillAfterUnlock() {
     const tab = await chrome.tabs.get(tabId)
     url = tab.url || ''
   } catch {
-    return { ok: false, message: '解锁成功，但原页面已被关闭' }
+    return { ok: false, message: KP_T('unl.tabClosed') }
   }
 
   const rv = await KPUnlock.rpc('reveal', { path: entryPath, url })
   if (!rv || !rv.ok) {
-    return { ok: false, message: (rv && rv.message) || '解锁成功，但取密码失败' }
+    return { ok: false, message: (rv && rv.message) || KP_T('unl.readFailed') }
   }
 
   try {
     await pageMessage('fill', { username: rv.username, password: rv.password })
   } catch {
-    return { ok: false, message: '解锁成功，但页面脚本没连上（刷新页面后重试）' }
+    return { ok: false, message: KP_T('unl.pageGone') }
   }
 
   window.close()
@@ -79,7 +79,7 @@ async function fillAfterUnlock() {
 async function onUnlock(password) {
   const r = await KPUnlock.rpc('unlock', { password })
   if (!r || !r.ok) return r
-  if (!tabId) return { ok: false, message: '解锁成功，但没有记录发起解锁的页面' }
+  if (!tabId) return { ok: false, message: KP_T('unl.noOriginTab') }
 
   return mode === 'save' ? saveAfterUnlock() : fillAfterUnlock()
 }
@@ -88,10 +88,10 @@ KPUnlock.mount(document.getElementById('root'), {
   hint:
     mode === 'save'
       ? entryTitle
-        ? `解锁后自动保存「${entryTitle}」`
-        : '解锁后自动保存这次登录'
+        ? KP_T('unl.saveTitled', { title: entryTitle })
+        : KP_T('unl.saveCurrent')
       : entryTitle
-        ? `解锁后自动填入「${entryTitle}」`
-        : '解锁后自动填入当前页面',
+        ? KP_T('unl.fillTitled', { title: entryTitle })
+        : KP_T('unl.fillCurrent'),
   onUnlock,
 })

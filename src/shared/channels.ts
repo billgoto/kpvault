@@ -69,6 +69,11 @@ export const CH = {
   appCopyText: 'app:copyText',
   settingsGet: 'settings:get',
   settingsPatch: 'settings:patch',
+  /**
+   * 启动时**同步**取一次界面语言（preload 里 sendSync）。
+   * 为什么不用 invoke：首屏必须在 `mount()` 之前就知道语言，否则会先渲染一屏中文再跳变。
+   */
+  appLang: 'app:lang',
 
   /** 自绘标题栏（frame:false）的窗口控制：窗口不可最大化，只留最小化 / 关闭 */
   winMinimize: 'win:minimize',

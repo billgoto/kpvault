@@ -222,14 +222,14 @@
    */
   function fillInto(anchor, { username, password }) {
     if (!usableTarget(anchor)) {
-      return { ok: false, message: '输入框不可用，刷新页面再试' }
+      return { ok: false, message: KP_T('cnt.inputUnavailable') }
     }
 
     const isPw = String(anchor.type).toLowerCase() === 'password'
     const pw = isPw ? anchor : passwordFieldFor(anchor)
     const user = isPw ? usernameFieldFor(anchor) : anchor
 
-    if (!pw && !user) return { ok: false, message: '没找到可填的输入框' }
+    if (!pw && !user) return { ok: false, message: KP_T('cnt.noField') }
 
     if (username && user) {
       setValue(user, username)
@@ -245,7 +245,7 @@
 
   function fill({ username, password }) {
     const pws = passwordFields()
-    if (pws.length === 0) return { ok: false, message: '当前页面没有找到密码输入框' }
+    if (pws.length === 0) return { ok: false, message: KP_T('cnt.noPasswordField') }
     return fillInto(pws[0], { username, password })
   }
 
@@ -256,7 +256,7 @@
 
   function collect() {
     const pws = passwordFields()
-    if (pws.length === 0) return { ok: false, message: '当前页面没有密码框' }
+    if (pws.length === 0) return { ok: false, message: KP_T('cnt.noPasswordBox') }
     const pw = pws[0]
     const user = usernameFieldFor(pw)
     return {
@@ -335,19 +335,19 @@
     const icon = document.createElement('button')
     icon.className = 'kp-icon hidden'
     icon.type = 'button'
-    icon.title = 'KPVault：填入账号密码'
+    icon.title = KP_T('cnt.iconTitle')
     icon.innerHTML = ICON_SVG
 
     const panel = document.createElement('div')
     panel.className = 'kp-panel hidden'
     const head = document.createElement('div')
     head.className = 'kp-head'
-    head.textContent = '选择要填入的账号'
+    head.textContent = KP_T('cnt.pickEntry')
     const list = document.createElement('div')
     list.className = 'kp-list'
     const foot = document.createElement('div')
     foot.className = 'kp-foot'
-    foot.textContent = '点条目直接填入当前密码框'
+    foot.textContent = KP_T('cnt.pickEntryHint')
     panel.append(head, list, foot)
 
     wrap.append(icon, panel)
@@ -425,10 +425,10 @@
     btn.className = 'kp-item'
     const n = document.createElement('span')
     n.className = 'n'
-    n.textContent = entry.t || '(无标题)'
+    n.textContent = entry.t || KP_T('pop.untitled')
     const s = document.createElement('span')
     s.className = 's'
-    s.textContent = [entry.u, entry.h].filter(Boolean).join(' · ') || '(无用户名)'
+    s.textContent = [entry.u, entry.h].filter(Boolean).join(' · ') || KP_T('pop.noUsername')
     btn.append(n, s)
     btn.addEventListener('click', (e) => {
       e.preventDefault()
@@ -447,18 +447,18 @@
     o.open = true
     o.panel.classList.remove('hidden')
     placeOverlay()
-    setPanelMessage('正在读取本地缓存…')
+    setPanelMessage(KP_T('cnt.readingCache'))
 
     const r = await bg('matches', { url: location.href })
     if (!o.open) return
 
     // 锁定 / 无缓存都只给一句话，绝不回退到"从本地缓存凑合显示"
     if (r && r.code === 'LOCKED') {
-      setPanelMessage('KPVault 已锁定：点扩展图标解锁后再试')
+      setPanelMessage(KP_T('cnt.locked'))
       return
     }
     if (r && r.code === 'NO_CACHE') {
-      setPanelMessage('还没有缓存：打开 KPVault 扩展点一次「刷新缓存」')
+      setPanelMessage(KP_T('cnt.noCache'))
       return
     }
 
@@ -466,8 +466,8 @@
     if (items.length === 0) {
       setPanelMessage(
         r && r.total > 0 && r.withHost === 0
-          ? '库里的条目都没有填「网址」，无法按域名匹配'
-          : '这个站点没有匹配的条目',
+          ? KP_T('cnt.noUrl')
+          : KP_T('cnt.siteNoMatch'),
       )
       return
     }
@@ -480,11 +480,11 @@
     // 先抓住锚点：await 期间用户可能点别处触发 hideOverlay 把它清空
     const anchor = overlay && overlay.anchor
     if (!anchor) {
-      setPanelMessage('输入框已失去焦点，请重新点一下输入框')
+      setPanelMessage(KP_T('cnt.anchorLost'))
       return
     }
 
-    setPanelMessage('正在取密码…')
+    setPanelMessage(KP_T('cnt.gettingPassword'))
     let r = await bg('reveal', { path: entry.p, url: location.href })
 
     /**
@@ -492,15 +492,15 @@
      * 原来这里只显示一句"连不上本机应用"，用户得自己去点扩展图标找启动按钮、再回来重点条目。
      */
     if (r && r.code === 'OFFLINE') {
-      setPanelMessage('KPVault 没在运行，正在启动…（浏览器弹「打开 KPVault？」时请点打开）')
+      setPanelMessage(KP_T('cnt.starting'))
       const b = await bg('ensureBridge')
       if (!b || !b.ok) {
-        setPanelMessage((b && b.message) || '没能启动 KPVault')
+        setPanelMessage((b && b.message) || KP_T('cnt.startFailed'))
         return
       }
       // 拉起要十几秒，期间页面可能重渲染：原输入框一旦脱离文档就不能再往里写
       if (!anchor.isConnected) {
-        setPanelMessage('KPVault 已启动，但输入框已失效：请重新点一下输入框再选账号')
+        setPanelMessage(KP_T('cnt.startedAnchorLost'))
         return
       }
       if (b.locked) {
@@ -508,18 +508,18 @@
          * 解锁由应用自己的窗口承接（v0.3.5 方案 B）：应用窗口已经在最前面、密码框自动聚焦，
          * 扩展这边只等结果，不再另开解锁小窗 —— 两处都要密码只会互相打架。
          */
-        setPanelMessage('KPVault 已启动，请在 KPVault 窗口输入主密码，解锁后自动填入…')
+        setPanelMessage(KP_T('cnt.startedUnlock'))
         const w = await bg('waitUnlock')
         if (!w || !w.ok) {
-          setPanelMessage((w && w.message) || '等待解锁超时，请重新点一次账号')
+          setPanelMessage((w && w.message) || KP_T('cnt.unlockTimeout'))
           return
         }
         if (!anchor.isConnected) {
-          setPanelMessage('已解锁，但输入框已失效：请重新点一下输入框再选账号')
+          setPanelMessage(KP_T('cnt.unlockedAnchorLost'))
           return
         }
       }
-      setPanelMessage('正在取密码…')
+      setPanelMessage(KP_T('cnt.gettingPassword'))
       r = await bg('reveal', { path: entry.p, url: location.href })
     }
 
@@ -533,13 +533,13 @@
     }
 
     if (!r || !r.ok) {
-      setPanelMessage((r && r.message) || '获取密码失败')
+      setPanelMessage((r && r.message) || KP_T('cnt.getPasswordFailed'))
       return
     }
 
     const res = fillInto(anchor, { username: r.username || entry.u, password: r.password })
     if (!res.ok) {
-      setPanelMessage(res.message || '填充失败')
+      setPanelMessage(res.message || KP_T('cnt.fillFailed'))
       return
     }
     closePanel()
@@ -625,39 +625,39 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
 
     const t = document.createElement('div')
     t.className = 't'
-    t.textContent = update ? '用新密码覆盖 KPVault 里的这个账号？' : '把这个账号保存到 KPVault？'
+    t.textContent = update ? KP_T('cnt.saveTitleUpdate') : KP_T('cnt.saveTitle')
 
     const s = document.createElement('div')
     s.className = 's'
     // 副标题显示"用户名 · 域名"；标题（会写进条目名）单独一行，让用户点之前就知道会存成什么
-    s.textContent = [username || '(无用户名)', hostOf(url)].filter(Boolean).join(' · ')
+    s.textContent = [username || KP_T('pop.noUsername'), hostOf(url)].filter(Boolean).join(' · ')
 
     const name = document.createElement('div')
     name.className = 's'
     const saveTitle = String(title || '').trim()
-    name.textContent = saveTitle && !update ? `标题：${saveTitle}` : ''
+    name.textContent = saveTitle && !update ? KP_T('cnt.titlePrefix', { title: saveTitle }) : ''
 
     const row = document.createElement('div')
     row.className = 'row'
     const save = document.createElement('button')
     save.className = 'primary'
     save.type = 'button'
-    save.textContent = update ? '覆盖' : '保存'
+    save.textContent = update ? KP_T('cnt.overwrite') : KP_T('cnt.save')
     const ignore = document.createElement('button')
     ignore.type = 'button'
-    ignore.textContent = '忽略'
+    ignore.textContent = KP_T('cnt.ignore')
 
     const msg = document.createElement('div')
     msg.className = 'msg'
 
     save.addEventListener('click', async () => {
       save.disabled = true
-      save.textContent = '保存中…'
+      save.textContent = KP_T('cnt.saving')
       const payload = { url, username, password, title: saveTitle, path: target }
 
       const resetLabel = () => {
         save.disabled = false
-        save.textContent = update ? '覆盖' : '保存'
+        save.textContent = update ? KP_T('cnt.overwrite') : KP_T('cnt.save')
       }
 
       let r = await bg('save', payload)
@@ -668,20 +668,20 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
        * 只有这里用户已经表达意图，才值得等十几秒。
        */
       if (r && r.code === 'OFFLINE') {
-        msg.textContent = 'KPVault 没在运行，正在启动…（浏览器弹「打开 KPVault？」时请点打开）'
+        msg.textContent = KP_T('cnt.starting')
         const b = await bg('ensureBridge')
         if (!b || !b.ok) {
           resetLabel()
-          msg.textContent = (b && b.message) || '没能启动 KPVault'
+          msg.textContent = (b && b.message) || KP_T('cnt.startFailed')
           return
         }
         if (b.locked) {
           // 应用窗口承接解锁（方案 B）：等解锁后重试保存，不占用 pendingSaveIntent 那条小窗链路
-          msg.textContent = '请在 KPVault 窗口输入主密码，解锁后自动保存…'
+          msg.textContent = KP_T('cnt.unlockToSave')
           const w = await bg('waitUnlock')
           if (!w || !w.ok) {
             resetLabel()
-            msg.textContent = (w && w.message) || '等待解锁超时'
+            msg.textContent = (w && w.message) || KP_T('cnt.unlockTimeout')
             return
           }
         }
@@ -689,7 +689,7 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
       }
 
       if (r && r.ok) {
-        msg.textContent = `已保存：${r.path}`
+        msg.textContent = KP_T('cnt.saved', { path: r.path })
         if (bubbleTimer) clearTimeout(bubbleTimer)
         bubbleTimer = setTimeout(closeBubble, 2200)
         return
@@ -699,11 +699,11 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
         // 不再要求"先去应用里解锁、回来再点一次"：记住这份数据，弹独立解锁窗口，
         // 解锁成功后由窗口通过 takeSaveIntent 取走并直接完成保存。
         pendingSaveIntent = payload
-        msg.textContent = '已弹出解锁窗口，解锁后会自动保存'
+        msg.textContent = KP_T('cnt.unlockWindowShown')
         await bg('openUnlock', { mode: 'save', title: saveTitle || hostOf(url) })
         return
       }
-      msg.textContent = (r && r.message) || '保存失败'
+      msg.textContent = (r && r.message) || KP_T('cnt.saveFailed')
     })
 
     ignore.addEventListener('click', () => {
@@ -720,7 +720,7 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
   function notifySaved(path) {
     if (!bubble || bubble.card.classList.contains('hidden')) return
     const msg = bubble.card.querySelector('.msg')
-    if (msg) msg.textContent = `已保存：${path}`
+    if (msg) msg.textContent = KP_T('cnt.saved', { path: path })
     if (bubbleTimer) clearTimeout(bubbleTimer)
     bubbleTimer = setTimeout(closeBubble, 2400)
   }
@@ -908,17 +908,17 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
    */
   async function fillAtEntry(entry, anchor, field) {
     if (!anchor || !anchor.isConnected) {
-      return { ok: false, message: '没找到要填入的输入框：先点一下输入框再右键' }
+      return { ok: false, message: KP_T('cnt.noAnchor') }
     }
     if (!isEditableEl(anchor)) {
-      return { ok: false, message: '这个元素不是输入框，无法填入' }
+      return { ok: false, message: KP_T('cnt.notInput') }
     }
     if (!usableTarget(anchor)) {
-      return { ok: false, message: '这个输入框当前不可编辑（隐藏、只读或禁用）' }
+      return { ok: false, message: KP_T('cnt.readonly') }
     }
 
     const done = (res) => {
-      if (!res.ok) return { ok: false, message: res.message || '填充失败' }
+      if (!res.ok) return { ok: false, message: res.message || KP_T('cnt.fillFailed') }
       closePanel()
       hideOverlay()
       closeFillPanel()
@@ -928,7 +928,7 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
     // ---- 只填账号：用户名就在扩展缓存里，不解密 ----
     if (field === 'username') {
       const username = String(entry.u || '')
-      if (!username) return { ok: false, message: '这个条目没有用户名' }
+      if (!username) return { ok: false, message: KP_T('cnt.entryNoUsername') }
       return done(fillSingle(anchor, username))
     }
 
@@ -940,20 +940,20 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
      * 右键菜单没有浮层可显示进度，用页面内提示顶上（拉起要十几秒）。
      */
     if (r && r.code === 'OFFLINE') {
-      notify('KPVault 没在运行，正在启动…（浏览器弹「打开 KPVault？」时请点打开）')
+      notify(KP_T('cnt.starting'))
       const b = await bg('ensureBridge')
-      if (!b || !b.ok) return { ok: false, message: (b && b.message) || '没能启动 KPVault' }
+      if (!b || !b.ok) return { ok: false, message: (b && b.message) || KP_T('cnt.startFailed') }
       // 语义是"填到我右键的那个框"，锚点失效就不能退回到别的框去猜
       if (!anchor.isConnected) {
-        return { ok: false, message: 'KPVault 已启动，但那个输入框已失效：请重新点一下输入框再右键' }
+        return { ok: false, message: KP_T('cnt.anchorLostRightClick') }
       }
       if (b.locked) {
         // 应用窗口承接解锁（方案 B）：等它解锁，然后填回右键的那个框
-        notify('KPVault 已启动：请在 KPVault 窗口输入主密码，解锁后自动填入')
+        notify(KP_T('cnt.unlockRightClick'))
         const w = await bg('waitUnlock')
-        if (!w || !w.ok) return { ok: false, message: (w && w.message) || '等待解锁超时' }
+        if (!w || !w.ok) return { ok: false, message: (w && w.message) || KP_T('cnt.unlockTimeout') }
         if (!anchor.isConnected) {
-          return { ok: false, message: '已解锁，但那个输入框已失效：请重新点一下输入框再右键' }
+          return { ok: false, message: KP_T('cnt.unlockedRightClick') }
         }
       }
       r = await bg('reveal', { path: entry.p, url: location.href })
@@ -968,8 +968,8 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
       await bg('openUnlock', { path: entry.p, title: entry.t })
       return { ok: true }
     }
-    if (!r || !r.ok) return { ok: false, message: (r && r.message) || '获取密码失败' }
-    if (!r.password) return { ok: false, message: '这个条目没有密码' }
+    if (!r || !r.ok) return { ok: false, message: (r && r.message) || KP_T('cnt.getPasswordFailed') }
+    if (!r.password) return { ok: false, message: KP_T('cnt.entryNoPassword') }
 
     return done(fillSingle(anchor, r.password))
   }
@@ -1032,13 +1032,13 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
 
     const head = document.createElement('div')
     head.className = 'kp-head'
-    const label = field === 'password' ? '填入密码' : '填入账号'
-    head.textContent = `${label} · 选择账号`
+    const label = field === 'password' ? KP_T('cnt.fillPassword') : KP_T('cnt.fillUsername')
+    head.textContent = KP_T('cnt.pickFor', { label: label })
     const close = document.createElement('button')
     close.type = 'button'
     close.className = 'kp-close'
     close.textContent = '×'
-    close.title = '关闭'
+    close.title = KP_T('cnt.close')
     close.addEventListener('click', closeFillPanel)
     head.appendChild(close)
 
@@ -1058,23 +1058,23 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
       btn.className = 'kp-item'
       const n = document.createElement('span')
       n.className = 'n'
-      n.textContent = it.t || '(无标题)'
+      n.textContent = it.t || KP_T('pop.untitled')
       const s = document.createElement('span')
       s.className = 's'
-      s.textContent = [it.u, it.h].filter(Boolean).join(' · ') || '(无用户名)'
+      s.textContent = [it.u, it.h].filter(Boolean).join(' · ') || KP_T('pop.noUsername')
       btn.append(n, s)
       btn.addEventListener('click', async () => {
-        showMsg('正在填入…')
+        showMsg(KP_T('cnt.filling'))
         const res = await fillAtEntry(it, anchor, field)
         // 失败就留在面板里说明原因，别把一个说不清的错误丢给 background 去弹提示
-        if (!res.ok) showMsg(res.message || '填入失败')
+        if (!res.ok) showMsg(res.message || KP_T('cnt.fillFailed'))
       })
       list.appendChild(btn)
     }
 
     const foot = document.createElement('div')
     foot.className = 'kp-foot'
-    foot.textContent = `点一条即可${field === 'password' ? '填入密码' : '填入账号'} · Esc 关闭`
+    foot.textContent = KP_T('cnt.pickOneHint', { label: label })
 
     wrap.append(head, list, msg, foot)
     shadow.append(style, wrap)
@@ -1090,11 +1090,11 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
   async function fillFromMenu(payload) {
     const items = (payload && payload.items) || []
     const field = payload && payload.field === 'password' ? 'password' : 'username'
-    if (items.length === 0) return { ok: false, message: '这个站点没有匹配的条目' }
+    if (items.length === 0) return { ok: false, message: KP_T('cnt.siteNoMatch') }
 
     const anchor = editableTarget()
     if (!anchor) {
-      return { ok: false, message: '请先在要填入的输入框里点一下，再右键' }
+      return { ok: false, message: KP_T('cnt.clickAnchorFirst') }
     }
     if (items.length === 1) return fillAtEntry(items[0], anchor, field)
 
@@ -1114,7 +1114,7 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
       let res
       if (pending) {
         const value = pending.field === 'password' ? payload.password : payload.username
-        res = value ? fillSingle(pending.anchor, value) : { ok: false, message: '要填入的内容为空' }
+        res = value ? fillSingle(pending.anchor, value) : { ok: false, message: KP_T('cnt.emptyValue') }
       } else {
         res = fill(payload)
       }
@@ -1146,7 +1146,7 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
       // 独立解锁窗口解锁成功后过来取"这次要存的东西"，取走即清空
       const data = pendingSaveIntent
       pendingSaveIntent = null
-      sendResponse(data ? { ok: true, data } : { ok: false, message: '待保存的内容已失效' })
+      sendResponse(data ? { ok: true, data } : { ok: false, message: KP_T('cnt.saveStale') })
       return false
     }
     if (msg.action === 'saveDone') {

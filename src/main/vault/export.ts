@@ -17,6 +17,7 @@ import { mapCliError } from '../cli/errors'
 import { inferRootGroupName, VaultError } from './index'
 import { parseCsvTable } from './import'
 import { isRecycleGroup } from '../../shared/recycle'
+import { t } from '../i18n'
 
 /** 导出表头：前四列与导入识别的字段名一致，`group` 让分组能来回带 */
 export const EXPORT_HEADER = ['name', 'url', 'username', 'password', 'group', 'notes'] as const
@@ -50,7 +51,7 @@ function pickIndex(header: string[], names: string[], fallback: number): number 
  */
 export function buildExportCsv(exported: string): ExportCsvData {
   const table = parseCsvTable(exported)
-  if (table.length === 0) throw new VaultError('INVALID_ARGUMENT', '库里没有条目，导出结果为空')
+  if (table.length === 0) throw new VaultError('INVALID_ARGUMENT', t('exportMsg.emptyTable'))
 
   const header = table[0].cells.map((c) => c.trim().toLowerCase())
   // 列位置兜底：KeePassXC 的导出列序是 Group,Title,Username,Password,URL,Notes,...
@@ -62,7 +63,7 @@ export function buildExportCsv(exported: string): ExportCsvData {
   const iNotes = pickIndex(header, ['notes'], 5)
 
   const rows = table.slice(1).filter((r) => r.cells.some((c) => c.trim() !== ''))
-  if (iTitle < 0) throw new VaultError('INVALID_ARGUMENT', '无法识别导出结果的标题列，请检查 keepassxc-cli 版本')
+  if (iTitle < 0) throw new VaultError('INVALID_ARGUMENT', t('exportMsg.noTitleColumn'))
 
   const rootName = inferRootGroupName(rows.map((r) => r.cells[iGroup] ?? ''))
 

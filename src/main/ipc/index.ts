@@ -33,7 +33,8 @@ import { createHash } from 'node:crypto'
 import { runCli } from '../cli/runner'
 import { RemoteSyncer, type RemoteResult } from '../sync/remote'
 import { looksLikeKdbx, remoteVaultPath, WebDavClient } from '../sync/webdav'
-import { ERROR_MESSAGE } from '../cli/errors'
+import { errorMessage } from '../cli/errors'
+import { getLang, initLang, resolveSetting, t, tAs } from '../i18n'
 import type { LockReason } from '../session/store'
 
 export interface IpcContext {
@@ -95,7 +96,7 @@ const handle = (
       return {
         ok: false,
         code: 'INTERNAL',
-        message: err instanceof Error ? err.message : '内部错误',
+        message: err instanceof Error ? err.message : t('ipc.internalError'),
       }
     }
   })
@@ -222,19 +223,19 @@ export function registerIpc(ctx: IpcContext): void {
   ): Promise<{ ok: true; entries: EntrySummary[] } | { ok: false; code: string; message: string }> => {
     const cli = ctx.getCli()
     const dbPath = ctx.config.get().vaultPath
-    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: ERROR_MESSAGE.CLI_NOT_FOUND }
-    if (!dbPath || !existsSync(dbPath)) return { ok: false, code: 'VAULT_NOT_FOUND', message: ERROR_MESSAGE.VAULT_NOT_FOUND }
+    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: errorMessage('CLI_NOT_FOUND') }
+    if (!dbPath || !existsSync(dbPath)) return { ok: false, code: 'VAULT_NOT_FOUND', message: errorMessage('VAULT_NOT_FOUND') }
 
     const now = fingerprint(dbPath)
     const known = ctx.getFp()
     if (known && now && (known.mtimeMs !== now.mtimeMs || known.size !== now.size)) {
-      return { ok: false, code: 'STALE_BEFORE_WRITE', message: '数据库已在其他设备更新，请先重新载入后再修改' }
+      return { ok: false, code: 'STALE_BEFORE_WRITE', message: t('ipc.staleBeforeWrite') }
     }
 
     try {
       backupBeforeWrite(dbPath, ctx.backupDir, 20)
     } catch {
-      return { ok: false, code: 'BACKUP_FAILED', message: '备份失败，操作已中止（不会在没有备份的情况下改库）' }
+      return { ok: false, code: 'BACKUP_FAILED', message: t('ipc.backupFailedAbort') }
     }
 
     /**
@@ -253,7 +254,7 @@ export function registerIpc(ctx: IpcContext): void {
       // 保留领域错误码（如改主密码时旧密码错 = INVALID_PASSWORD）：一律压成 UNKNOWN 会让调用方
       // 和日志都看不出"到底是凭据错还是 CLI 崩了"
       const code = err instanceof VaultError ? err.code : 'UNKNOWN_CLI_ERROR'
-      return { ok: false, code, message: err instanceof Error ? err.message : '操作失败' }
+      return { ok: false, code, message: err instanceof Error ? err.message : t('common.operationFailed') }
     }
 
     try {
@@ -263,7 +264,7 @@ export function registerIpc(ctx: IpcContext): void {
       const idx = await applyIndex(cli.path, dbPath, secretAfter)
       return { ok: true, entries: idx.entries }
     } catch {
-      return { ok: false, code: 'DB_UNREADABLE_AFTER_WRITE', message: '写入后校验失败，请从备份恢复' }
+      return { ok: false, code: 'DB_UNREADABLE_AFTER_WRITE', message: t('ipc.writeVerifyFailed') }
     }
   }
 
@@ -332,12 +333,12 @@ export function registerIpc(ctx: IpcContext): void {
         ok: false,
         reason:
           r.reason === 'missing-dll'
-            ? '该目录缺少运行库，请重新解压完整的 KeePassXC（不要只复制 exe）'
+            ? t('cliMsg.missingDll')
             : r.reason === 'not-keepassxc-cli'
-              ? '这不是 keepassxc-cli'
+              ? t('cliMsg.notCli')
               : r.reason === 'not-found'
-                ? '该路径不存在'
-                : `无法执行（${r.reason}）`,
+                ? t('cliMsg.pathMissing')
+                : t('cliMsg.cannotRun', { reason: r.reason }),
       }
     }
     const cfg = ctx.config.get()
@@ -351,7 +352,7 @@ export function registerIpc(ctx: IpcContext): void {
   handle(CH.cliPickDirectory, async () => {
     const win = parentWindow()
     const opts: Electron.OpenDialogOptions = {
-      title: '选择 KeePassXC 目录（解压后的文件夹）',
+      title: t('cliMsg.chooseDirTitle'),
       properties: ['openDirectory'],
     }
     const picked = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
@@ -359,7 +360,7 @@ export function registerIpc(ctx: IpcContext): void {
 
     const found = findCliInDir(picked.filePaths[0], 2)
     if (!found) {
-      return { ok: false, reason: '该目录（及其下一层）里没有 keepassxc-cli.exe，请改用「选择文件」直接指定它' }
+      return { ok: false, reason: t('cliMsg.dirMissingCli') }
     }
     return adopt(found)
   })
@@ -367,12 +368,12 @@ export function registerIpc(ctx: IpcContext): void {
   handle(CH.cliPickExe, async () => {
     const win = parentWindow()
     const opts: Electron.OpenDialogOptions = {
-      title: '选择 keepassxc-cli.exe',
+      title: t('cliMsg.chooseExeTitle'),
       properties: ['openFile'],
       filters:
         process.platform === 'win32'
           ? [{ name: 'keepassxc-cli', extensions: ['exe'] }]
-          : [{ name: 'All', extensions: ['*'] }],
+          : [{ name: t('importMsg.filterAll'), extensions: ['*'] }],
     }
     const picked = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
     if (picked.canceled || picked.filePaths.length === 0) return { ok: false, canceled: true }
@@ -454,13 +455,10 @@ export function registerIpc(ctx: IpcContext): void {
     try {
       mkdirSync(dir, { recursive: true })
     } catch {
-      return {
-        ok: false,
-        reason: `无法创建数据目录：${dir}。请确认当前 Windows 账户对 %APPDATA% 有写权限`,
-      }
+      return { ok: false, reason: t('vaultMsg.createDirFailed', { dir }) }
     }
     if (existsSync(fixed)) {
-      return { ok: false, reason: `数据库已存在：${fixed}。直接用它解锁即可（无需新建）` }
+      return { ok: false, reason: t('vaultMsg.exists', { path: fixed }) }
     }
     return { ok: true, path: fixed }
   })
@@ -468,20 +466,20 @@ export function registerIpc(ctx: IpcContext): void {
   /** 换库入口已关闭：主库位置固定，避免同步与自定义路径互相覆盖 */
   handle(CH.vaultPickExisting, async () => ({
     ok: false,
-    reason: `库位置已固定为 ${fixedVaultPath()}，不支持打开其他位置的库`,
+    reason: t('vaultMsg.pathFixed', { path: fixedVaultPath() }),
   }))
 
   // ---------- 建库 ----------
 
   handle(CH.vaultCreate, async (_e, req: CreateRequest) => {
     const cli = ctx.getCli()
-    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: ERROR_MESSAGE.CLI_NOT_FOUND }
+    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: errorMessage('CLI_NOT_FOUND') }
 
     // 忽略前端传来的路径：固定位置是唯一真相源（见 fixedVaultPath）
     const target = fixedVaultPath()
     const created = await createDatabase(cli.path, target, req.password)
     if (!created.ok) {
-      return { ok: false, code: 'DB_CREATE_FAILED', message: `建库失败：${created.error ?? '未知错误'}` }
+      return { ok: false, code: 'DB_CREATE_FAILED', message: t('vaultMsg.createFailed', { error: created.error ?? t('common.unknownError') }) }
     }
 
     ctx.config.patch({ vaultPath: target })
@@ -496,7 +494,7 @@ export function registerIpc(ctx: IpcContext): void {
       return { ok: true, entries: idx.entries, kdf }
     } catch {
       secret.fill(0)
-      return { ok: false, code: 'UNKNOWN_CLI_ERROR', message: '数据库已创建，但自动打开失败，请手动解锁' }
+      return { ok: false, code: 'UNKNOWN_CLI_ERROR', message: t('vaultMsg.createdButLocked') }
     }
   })
 
@@ -515,16 +513,16 @@ export function registerIpc(ctx: IpcContext): void {
     const now = Date.now()
     if (now < ctx.throttle.until) {
       const wait = Math.max(1, Math.ceil((ctx.throttle.until - now) / 1000))
-      return { ok: false, code: 'UNLOCK_THROTTLED', message: `尝试过于频繁，请 ${wait} 秒后再试` }
+      return { ok: false, code: 'UNLOCK_THROTTLED', message: t('vaultMsg.throttled', { seconds: wait }) }
     }
 
     const cli = ctx.getCli()
     const cfg = ctx.config.get()
     if (!cli.ok || !cli.path) {
-      return { ok: false, code: 'CLI_NOT_FOUND', message: ERROR_MESSAGE.CLI_NOT_FOUND }
+      return { ok: false, code: 'CLI_NOT_FOUND', message: errorMessage('CLI_NOT_FOUND') }
     }
     if (!cfg.vaultPath || !existsSync(cfg.vaultPath)) {
-      return { ok: false, code: 'VAULT_NOT_FOUND', message: ERROR_MESSAGE.VAULT_NOT_FOUND }
+      return { ok: false, code: 'VAULT_NOT_FOUND', message: errorMessage('VAULT_NOT_FOUND') }
     }
 
     const secret = Buffer.from(password, 'utf8')
@@ -572,7 +570,7 @@ export function registerIpc(ctx: IpcContext): void {
         const delay = Math.min(8000, 1000 * 2 ** (ctx.throttle.failures - 1))
         ctx.throttle.until = Date.now() + delay
       }
-      return { ok: false, code, message: err instanceof VaultError ? err.message : ERROR_MESSAGE.UNKNOWN_CLI_ERROR }
+      return { ok: false, code, message: err instanceof VaultError ? err.message : errorMessage('UNKNOWN_CLI_ERROR') }
     }
   }
 
@@ -620,43 +618,43 @@ export function registerIpc(ctx: IpcContext): void {
   handle(CH.vaultShow, async (_e, req: { path: string; withPassword?: boolean }) => {
     const cli = ctx.getCli()
     const dbPath = ctx.config.get().vaultPath
-    if (!cli.ok || !cli.path || !dbPath) return { ok: false, code: 'CLI_NOT_FOUND', message: ERROR_MESSAGE.CLI_NOT_FOUND }
+    if (!cli.ok || !cli.path || !dbPath) return { ok: false, code: 'CLI_NOT_FOUND', message: errorMessage('CLI_NOT_FOUND') }
 
     const r = await withSecret((secret) => showEntry(cli.path!, dbPath, secret, req.path, { withPassword: req.withPassword }))
-    if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
+    if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: t('common.locked') }
     return { ok: true, detail: r }
   })
 
   handle(CH.vaultAdd, async (_e, entry: NewEntry) => {
     const cli = ctx.getCli()
-    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: ERROR_MESSAGE.CLI_NOT_FOUND }
+    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: errorMessage('CLI_NOT_FOUND') }
     const dbPath = ctx.config.get().vaultPath
-    if (!dbPath) return { ok: false, code: 'VAULT_NOT_FOUND', message: ERROR_MESSAGE.VAULT_NOT_FOUND }
+    if (!dbPath) return { ok: false, code: 'VAULT_NOT_FOUND', message: errorMessage('VAULT_NOT_FOUND') }
 
     const r = await withSecret((secret) => runWrite(secret, () => addEntry(cli.path!, dbPath, secret, entry, knownGroups())))
-    if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
+    if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: t('common.locked') }
     return r
   })
 
   handle(CH.vaultEdit, async (_e, req: { path: string; patch: EntryPatch }) => {
     const cli = ctx.getCli()
-    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: ERROR_MESSAGE.CLI_NOT_FOUND }
+    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: errorMessage('CLI_NOT_FOUND') }
     const dbPath = ctx.config.get().vaultPath
-    if (!dbPath) return { ok: false, code: 'VAULT_NOT_FOUND', message: ERROR_MESSAGE.VAULT_NOT_FOUND }
+    if (!dbPath) return { ok: false, code: 'VAULT_NOT_FOUND', message: errorMessage('VAULT_NOT_FOUND') }
 
     const r = await withSecret((secret) => runWrite(secret, () => editEntry(cli.path!, dbPath, secret, req.path, req.patch)))
-    if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
+    if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: t('common.locked') }
     return r
   })
 
   handle(CH.vaultRemove, async (_e, entryPath: string) => {
     const cli = ctx.getCli()
-    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: ERROR_MESSAGE.CLI_NOT_FOUND }
+    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: errorMessage('CLI_NOT_FOUND') }
     const dbPath = ctx.config.get().vaultPath
-    if (!dbPath) return { ok: false, code: 'VAULT_NOT_FOUND', message: ERROR_MESSAGE.VAULT_NOT_FOUND }
+    if (!dbPath) return { ok: false, code: 'VAULT_NOT_FOUND', message: errorMessage('VAULT_NOT_FOUND') }
 
     const first = await withSecret((secret) => runWrite(secret, () => removeEntry(cli.path!, dbPath, secret, entryPath)))
-    if (isLocked(first)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
+    if (isLocked(first)) return { ok: false, code: 'SESSION_LOCKED', message: t('common.locked') }
     if (!first.ok) return first
 
     // 库启用回收站时，第一次 rm 只是把条目移进「回收站/原路径」（v1.32 起不再提供回收站，直接删干净）。
@@ -667,21 +665,21 @@ export function registerIpc(ctx: IpcContext): void {
     const second = await withSecret((secret) =>
       runWrite(secret, () => removeEntry(cli.path!, dbPath, secret, buriedPath)),
     )
-    if (isLocked(second)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
+    if (isLocked(second)) return { ok: false, code: 'SESSION_LOCKED', message: t('common.locked') }
     return second
   })
 
   handle(CH.vaultCopy, async (_e, entryPath: string) => {
     const cli = ctx.getCli()
     const dbPath = ctx.config.get().vaultPath
-    if (!cli.ok || !cli.path || !dbPath) return { ok: false, code: 'CLI_NOT_FOUND', message: ERROR_MESSAGE.CLI_NOT_FOUND }
+    if (!cli.ok || !cli.path || !dbPath) return { ok: false, code: 'CLI_NOT_FOUND', message: errorMessage('CLI_NOT_FOUND') }
 
     const r = await withSecret(async (secret) => {
       const pw = await readPassword(cli.path!, dbPath, secret, entryPath)
       await copyWithAutoClear(pw)
       return pw.length
     })
-    if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
+    if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: t('common.locked') }
     return { ok: true }
   })
 
@@ -689,12 +687,12 @@ export function registerIpc(ctx: IpcContext): void {
 
   ipcMain.handle(CH.vaultCreateGroup, async (_e, req: GroupRequest) => {
     const cli = ctx.getCli()
-    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: ERROR_MESSAGE.CLI_NOT_FOUND }
+    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: errorMessage('CLI_NOT_FOUND') }
     const dbPath = ctx.config.get().vaultPath
-    if (!dbPath) return { ok: false, code: 'VAULT_NOT_FOUND', message: ERROR_MESSAGE.VAULT_NOT_FOUND }
+    if (!dbPath) return { ok: false, code: 'VAULT_NOT_FOUND', message: errorMessage('VAULT_NOT_FOUND') }
 
     const r = await withSecret((secret) => runWrite(secret, () => createGroup(cli.path!, dbPath, secret, req.groupPath, knownGroups())))
-    if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
+    if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: t('common.locked') }
     return r
   })
 
@@ -720,20 +718,20 @@ export function registerIpc(ctx: IpcContext): void {
     const second = await withSecret((secret) =>
       runWrite(secret, () => removeGroup(cliPath, dbPath, secret, buriedGroup)),
     )
-    if (isLocked(second)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
+    if (isLocked(second)) return { ok: false, code: 'SESSION_LOCKED', message: t('common.locked') }
     return second
   }
 
   ipcMain.handle(CH.vaultRemoveGroup, async (_e, req: GroupRequest) => {
     const cli = ctx.getCli()
-    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: ERROR_MESSAGE.CLI_NOT_FOUND }
+    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: errorMessage('CLI_NOT_FOUND') }
     const dbPath = ctx.config.get().vaultPath
-    if (!dbPath) return { ok: false, code: 'VAULT_NOT_FOUND', message: ERROR_MESSAGE.VAULT_NOT_FOUND }
+    if (!dbPath) return { ok: false, code: 'VAULT_NOT_FOUND', message: errorMessage('VAULT_NOT_FOUND') }
 
     const first = await withSecret((secret) =>
       runWrite(secret, () => removeGroup(cli.path!, dbPath, secret, req.groupPath)),
     )
-    if (isLocked(first)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
+    if (isLocked(first)) return { ok: false, code: 'SESSION_LOCKED', message: t('common.locked') }
     if (!first.ok) return first
 
     // 整组被移进「回收站/原组路径」：从 buried 里找出它，用 rmdir 一次性删掉（含子组）。
@@ -742,26 +740,26 @@ export function registerIpc(ctx: IpcContext): void {
 
   ipcMain.handle(CH.vaultMoveEntry, async (_e, req: MoveRequest) => {
     const cli = ctx.getCli()
-    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: ERROR_MESSAGE.CLI_NOT_FOUND }
+    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: errorMessage('CLI_NOT_FOUND') }
     const dbPath = ctx.config.get().vaultPath
-    if (!dbPath) return { ok: false, code: 'VAULT_NOT_FOUND', message: ERROR_MESSAGE.VAULT_NOT_FOUND }
+    if (!dbPath) return { ok: false, code: 'VAULT_NOT_FOUND', message: errorMessage('VAULT_NOT_FOUND') }
 
     const r = await withSecret((secret) =>
       runWrite(secret, () => moveEntry(cli.path!, dbPath, secret, req.entryPath, req.targetGroup, knownGroups())),
     )
-    if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
+    if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: t('common.locked') }
     return r
   })
 
   ipcMain.handle(CH.vaultRenameGroup, async (_e, req: RenameGroupRequest) => {
     const cli = ctx.getCli()
-    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: ERROR_MESSAGE.CLI_NOT_FOUND }
+    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: errorMessage('CLI_NOT_FOUND') }
     const dbPath = ctx.config.get().vaultPath
-    if (!dbPath) return { ok: false, code: 'VAULT_NOT_FOUND', message: ERROR_MESSAGE.VAULT_NOT_FOUND }
+    if (!dbPath) return { ok: false, code: 'VAULT_NOT_FOUND', message: errorMessage('VAULT_NOT_FOUND') }
 
     // 逐条 mv 每条都是一次解密，条目多时会很慢 → 必须把进度推给界面
     const push = (done: number, total: number, current: string): void => {
-      const payload: ProgressEvent = { label: '正在重命名分组（逐条移动）', done, total, current }
+      const payload: ProgressEvent = { label: t('ipc.renameProgress'), done, total, current }
       safeSend(CH.pushProgress, payload)
     }
 
@@ -770,7 +768,7 @@ export function registerIpc(ctx: IpcContext): void {
         renameGroup(cli.path!, dbPath, secret, req.fromGroup, req.toGroup, ctx.getEntries(), knownGroups(), push),
       ),
     )
-    if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
+    if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: t('common.locked') }
     if (!r.ok) return r
 
     // 重命名 = 建新组 + 逐条 mv + rmdir 旧组。`ops.renameGroup` 里那句 rmdir 的注释写着
@@ -792,18 +790,18 @@ export function registerIpc(ctx: IpcContext): void {
    */
   ipcMain.handle(CH.vaultChangeMasterPassword, async (_e, req: ChangePasswordRequest) => {
     const cli = ctx.getCli()
-    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: ERROR_MESSAGE.CLI_NOT_FOUND }
+    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: errorMessage('CLI_NOT_FOUND') }
     const dbPath = ctx.config.get().vaultPath
     if (!dbPath || !existsSync(dbPath)) {
-      return { ok: false, code: 'VAULT_NOT_FOUND', message: ERROR_MESSAGE.VAULT_NOT_FOUND }
+      return { ok: false, code: 'VAULT_NOT_FOUND', message: errorMessage('VAULT_NOT_FOUND') }
     }
 
     const oldPassword = typeof req?.oldPassword === 'string' ? req.oldPassword : ''
     const newPassword = typeof req?.newPassword === 'string' ? req.newPassword : ''
-    if (!oldPassword) return { ok: false, code: 'INVALID_ARGUMENT', message: '请填写当前主密码' }
-    if (newPassword.length < 8) return { ok: false, code: 'INVALID_ARGUMENT', message: '新主密码至少 8 位' }
+    if (!oldPassword) return { ok: false, code: 'INVALID_ARGUMENT', message: t('pwd.needOld') }
+    if (newPassword.length < 8) return { ok: false, code: 'INVALID_ARGUMENT', message: t('pwd.tooShort') }
     if (newPassword === oldPassword) {
-      return { ok: false, code: 'INVALID_ARGUMENT', message: '新主密码与当前主密码相同' }
+      return { ok: false, code: 'INVALID_ARGUMENT', message: t('pwd.same') }
     }
 
     const r = await withSecret((secret) =>
@@ -817,7 +815,7 @@ export function registerIpc(ctx: IpcContext): void {
         return ctx.session.get() ?? undefined
       }),
     )
-    if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
+    if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: t('common.locked') }
     return r
   })
 
@@ -837,11 +835,11 @@ export function registerIpc(ctx: IpcContext): void {
     async (): Promise<{ ok: boolean; canceled?: boolean; preview?: CsvImportPreview; code?: string; message?: string }> => {
       const win = parentWindow()
       const opts: Electron.OpenDialogOptions = {
-        title: '选择要导入的 CSV 文件',
+        title: t('importMsg.pickTitle'),
         properties: ['openFile'],
         filters: [
-          { name: 'CSV / 文本', extensions: ['csv', 'tsv', 'txt'] },
-          { name: '全部文件', extensions: ['*'] },
+          { name: t('importMsg.filterCsv'), extensions: ['csv', 'tsv', 'txt'] },
+          { name: t('importMsg.filterAll'), extensions: ['*'] },
         ],
       }
       const picked = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
@@ -855,7 +853,7 @@ export function registerIpc(ctx: IpcContext): void {
           return {
             ok: false,
             code: 'INVALID_ARGUMENT',
-            message: `文件过大（${Math.round(buf.length / 1048576)} MB），上限 20 MB，请拆分后再导入`,
+            message: t('importMsg.tooLarge', { mb: Math.round(buf.length / 1048576) }),
           }
         }
 
@@ -866,8 +864,8 @@ export function registerIpc(ctx: IpcContext): void {
             ok: false,
             code: 'INVALID_ARGUMENT',
             message: firstSkip
-              ? `没有可导入的记录（第 ${firstSkip.line} 行：${firstSkip.reason}）`
-              : '没有可导入的记录。确认第一行是字段名（需要 name/标题 列），后面每行一条账号',
+              ? t('importMsg.noneWithReason', { line: firstSkip.line, reason: firstSkip.reason })
+              : t('importMsg.none'),
           }
         }
 
@@ -879,7 +877,7 @@ export function registerIpc(ctx: IpcContext): void {
         return {
           ok: false,
           code: 'INVALID_ARGUMENT',
-          message: err instanceof Error ? err.message : '读取 CSV 失败',
+          message: err instanceof Error ? err.message : t('importMsg.readFailed'),
         }
       }
     },
@@ -887,20 +885,20 @@ export function registerIpc(ctx: IpcContext): void {
 
   ipcMain.handle(CH.vaultImportRun, async (_e, targetGroup: string): Promise<CsvImportResult> => {
     const cli = ctx.getCli()
-    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: ERROR_MESSAGE.CLI_NOT_FOUND }
+    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: errorMessage('CLI_NOT_FOUND') }
     const dbPath = ctx.config.get().vaultPath
-    if (!dbPath) return { ok: false, code: 'VAULT_NOT_FOUND', message: ERROR_MESSAGE.VAULT_NOT_FOUND }
+    if (!dbPath) return { ok: false, code: 'VAULT_NOT_FOUND', message: errorMessage('VAULT_NOT_FOUND') }
 
     const stash = pendingImport
     if (!stash || stash.records.length === 0) {
-      return { ok: false, code: 'INVALID_ARGUMENT', message: '还没有选中文件，请先选择 CSV 文件' }
+      return { ok: false, code: 'INVALID_ARGUMENT', message: t('importMsg.noFilePicked') }
     }
 
     let group = ''
     try {
       group = normalizeGroup(String(targetGroup ?? ''))
     } catch (err) {
-      return { ok: false, code: 'INVALID_ARGUMENT', message: err instanceof Error ? err.message : '目标分组不合法' }
+      return { ok: false, code: 'INVALID_ARGUMENT', message: err instanceof Error ? err.message : t('importMsg.badGroup') }
     }
 
     // 逐条 add 每条都是一次解密，条目多时会很慢 → 把进度推给界面（遮罩里显示 x/N）
@@ -908,7 +906,7 @@ export function registerIpc(ctx: IpcContext): void {
       // 顺手续期：几百条要跑几分钟，若不 touch，空闲锁会在导入中途触发 lock()，
       // 把会话密钥 Buffer 就地零化 —— 剩下的行全部报「凭据无效」，而前面已写入的回不去
       ctx.session.touch()
-      const payload: ProgressEvent = { label: '正在导入（逐条写入，每条约 1 秒）', done, total, current }
+      const payload: ProgressEvent = { label: t('importMsg.progress'), done, total, current }
       safeSend(CH.pushProgress, payload)
     }
 
@@ -927,7 +925,7 @@ export function registerIpc(ctx: IpcContext): void {
         })
       }),
     )
-    if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
+    if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: t('common.locked') }
 
     // 无论成败都清掉明文：失败时让用户重新选文件，比让密码无限期停在内存里好
     pendingImport = null
@@ -964,9 +962,9 @@ export function registerIpc(ctx: IpcContext): void {
 
   ipcMain.handle(CH.vaultExportCsv, async (): Promise<CsvExportResult> => {
     const cli = ctx.getCli()
-    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: ERROR_MESSAGE.CLI_NOT_FOUND }
+    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: errorMessage('CLI_NOT_FOUND') }
     const dbPath = ctx.config.get().vaultPath
-    if (!dbPath) return { ok: false, code: 'VAULT_NOT_FOUND', message: ERROR_MESSAGE.VAULT_NOT_FOUND }
+    if (!dbPath) return { ok: false, code: 'VAULT_NOT_FOUND', message: errorMessage('VAULT_NOT_FOUND') }
 
     const d = new Date()
     const p = (n: number): string => String(n).padStart(2, '0')
@@ -975,9 +973,9 @@ export function registerIpc(ctx: IpcContext): void {
 
     const win = parentWindow()
     const opts: Electron.SaveDialogOptions = {
-      title: '导出 CSV（明文）',
+      title: t('exportMsg.dialogTitle'),
       defaultPath,
-      filters: [{ name: 'CSV 文件', extensions: ['csv'] }],
+      filters: [{ name: t('exportMsg.filterCsv'), extensions: ['csv'] }],
     }
     const picked = win ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts)
     if (picked.canceled || !picked.filePath) return { ok: false, canceled: true }
@@ -987,11 +985,11 @@ export function registerIpc(ctx: IpcContext): void {
 
     try {
       const data = await withSecret((secret) => exportVaultCsv(cli.path!, dbPath, secret))
-      if (isLocked(data)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
+      if (isLocked(data)) return { ok: false, code: 'SESSION_LOCKED', message: t('common.locked') }
 
       // 空库不落盘：写个只有表头的文件，用户下次导入会得到"没有可导入的记录"，更迷惑
       if (data.count === 0) {
-        return { ok: false, code: 'INVALID_ARGUMENT', message: '库里没有可导出的条目（回收站里的不算）' }
+        return { ok: false, code: 'INVALID_ARGUMENT', message: t('exportMsg.empty') }
       }
 
       // BOM：Excel 打开中文才不乱码（导入侧 decodeCsvBuffer 会跳掉 BOM，往返无副作用）
@@ -1009,7 +1007,7 @@ export function registerIpc(ctx: IpcContext): void {
       }
     } catch (err) {
       const code = err instanceof VaultError ? err.code : 'UNKNOWN_CLI_ERROR'
-      return { ok: false, code, message: err instanceof Error ? err.message : '导出失败' }
+      return { ok: false, code, message: err instanceof Error ? err.message : t('exportMsg.failed') }
     }
   })
 
@@ -1023,7 +1021,7 @@ export function registerIpc(ctx: IpcContext): void {
 
   ipcMain.handle(CH.appCopyText, async (_e, text: string) => {
     if (typeof text !== 'string' || text.length === 0 || text.length > 4096) {
-      return { ok: false, message: '文本为空或过长' }
+      return { ok: false, message: t('ipc.copyEmpty') }
     }
     await clipboard.writeText(text) // Electron 45 起是 Promise API
     return { ok: true }
@@ -1056,7 +1054,7 @@ export function registerIpc(ctx: IpcContext): void {
     const cli = ctx.getCli()
     const secret = ctx.session.get()
     if (!dbPath || !cli.ok || !cli.path || !secret) {
-      throw new Error('需要先解锁才能拉取远端更新')
+      throw new Error(t('davMsg.notUnlocked'))
     }
 
     ctx.writeState.active = true
@@ -1164,12 +1162,12 @@ export function registerIpc(ctx: IpcContext): void {
     const cfg = ctx.config.get().webdav
     const vaultPath = ctx.config.get().vaultPath
 
-    if (!cfg.enabled) return { ok: false, action: 'skipped', message: '未启用 WebDAV 同步' }
-    if (!cfg.url || !cfg.username) return { ok: false, action: 'skipped', message: 'WebDAV 配置不完整' }
-    if (!vaultPath) return { ok: false, action: 'skipped', message: '还没有选择库' }
+    if (!cfg.enabled) return { ok: false, action: 'skipped', message: t('davMsg.disabled') }
+    if (!cfg.url || !cfg.username) return { ok: false, action: 'skipped', message: t('davMsg.incomplete') }
+    if (!vaultPath) return { ok: false, action: 'skipped', message: t('davMsg.noVault') }
 
     const cred = await davCredentials()
-    if (!cred) return { ok: false, action: 'skipped', message: '没有保存 WebDAV 密码' }
+    if (!cred) return { ok: false, action: 'skipped', message: t('davMsg.noPassword') }
 
     pushWebdav()
     const r = await davSyncer.syncOnce(mode, {
@@ -1209,6 +1207,9 @@ export function registerIpc(ctx: IpcContext): void {
       globalAccelerator: cfg.shortcuts.accelerator,
       updateEnabled: cfg.update.enabled,
       updateBaseUrl: cfg.update.baseUrl,
+      language: cfg.ui.language,
+      // 判定只在这里做一次：渲染层拿到的是**结果**，它自己不再算（否则 auto 两边会算岔）
+      resolvedLanguage: resolveSetting(cfg.ui.language, app.getLocale()),
       browserConfirmReveal: cfg.browser.confirmReveal,
       webdav: webdavSnapshot(),
       cliPath: cfg.cli.path,
@@ -1218,6 +1219,14 @@ export function registerIpc(ctx: IpcContext): void {
   }
 
   ipcMain.handle(CH.settingsGet, (): AppSettings => readSettings())
+
+  /**
+   * 首屏语言（preload 里 sendSync）。必须在窗口加载前注册好 —— `registerIpc` 早于
+   * `createWindow`，顺序天然满足。
+   */
+  ipcMain.on(CH.appLang, (event) => {
+    event.returnValue = resolveSetting(ctx.config.get().ui.language, app.getLocale())
+  })
 
   ipcMain.handle(CH.settingsPatch, async (_e, patch: SettingsPatch): Promise<AppSettings> => {
     const cfg = ctx.config.get()
@@ -1244,6 +1253,19 @@ export function registerIpc(ctx: IpcContext): void {
       const enabled = typeof patch.updateEnabled === 'boolean' ? patch.updateEnabled : cfg.update.enabled
       // 启用但没填地址 → 视为未启用，避免每次都请求空 URL
       ctx.config.patch({ update: { ...cfg.update, baseUrl, enabled: enabled && baseUrl.length > 0 } })
+    }
+
+    if (patch.language === 'auto' || patch.language === 'zh' || patch.language === 'en') {
+      ctx.config.patch({ ui: { language: patch.language } })
+      // 主进程立即切：托盘菜单每次右键重建、对话框每次调用时组文案，所以不需要重建托盘。
+      // 渲染层从返回值里的 resolvedLanguage 跟着切（同一次 IPC 内完成，不会出现两边不一致）。
+      initLang(patch.language, app.getLocale())
+      // 更新状态里的 message 是**生成时**用旧语言拼好的，读也读不回新语言 →
+      // 直接丢掉（状态本身保留），下次检查会重新生成；否则界面上会中英混排。
+      if (updateState.message) {
+        updateState = { ...updateState, message: undefined }
+        safeSend(CH.pushUpdateState, updateState)
+      }
     }
 
     if (patch.webdav) {
@@ -1319,10 +1341,10 @@ export function registerIpc(ctx: IpcContext): void {
         try {
           return { token: await decryptToken(cfg.tokenEnc), plain: false }
         } catch {
-          return { token: '', plain: false, error: '已保存的令牌无法解密，请点「更换」重新生成' }
+          return { token: '', plain: false, error: t('bridgeMsg.tokenUndecryptable') }
         }
       }
-      return { token: '', plain: false, error: '当前系统无法解密令牌，请点「更换」重新生成' }
+      return { token: '', plain: false, error: t('bridgeMsg.tokenSystemLocked') }
     }
     const fresh = makeToken()
     const stored = await encryptToken(fresh)
@@ -1350,13 +1372,16 @@ export function registerIpc(ctx: IpcContext): void {
     const cli = ctx.getCli()
     const dbPath = ctx.config.get().vaultPath
     const secret = ctx.session.get()
-    if (!cli.ok || !cli.path || !dbPath || !secret) throw new Error('CLI 或会话不可用')
+    if (!cli.ok || !cli.path || !dbPath || !secret) throw new Error(t('bridgeMsg.cliUnavailable'))
     ctx.session.touch()
     return readPassword(cli.path, dbPath, secret, entryPath)
   }
 
   /**
    * 浏览器保存的一律落在这个组。
+   *
+   * ⚠️ 这是**数据**（库里的真实分组名），不是界面文案，所以**不要**跟着界面语言变：
+   * 一变就会变成两个组，用户已有的条目留在旧组里，看起来像"条目丢了"。
    *
    * 标题清洗（`sanitizeTitle`）与重名后缀（`uniqueTitle`）都在 `vault/ops`：
    * 页面 title 是外部输入，含 `/` 会被当成 KeePass 的层级分隔，长度也要截断。
@@ -1383,7 +1408,7 @@ export function registerIpc(ctx: IpcContext): void {
     const cli = ctx.getCli()
     const dbPath = ctx.config.get().vaultPath
     const secret = ctx.session.get()
-    if (!cli.ok || !cli.path || !dbPath || !secret) throw new Error('CLI 或会话不可用')
+    if (!cli.ok || !cli.path || !dbPath || !secret) throw new Error(t('bridgeMsg.cliUnavailable'))
     ctx.session.touch()
 
     // 只认索引里真实存在的路径：path 来自扩展，不能当成任意写入目标
@@ -1433,6 +1458,12 @@ export function registerIpc(ctx: IpcContext): void {
     url?: string
     username?: string
   }): Promise<boolean> => {
+    /**
+     * 这个对话框属于**应用**，不是扩展：语言要用应用当前语言，
+     * 不能用桥的按请求语言（否则中文界面会弹英文确认框）。
+     */
+    const tl = (key: Parameters<typeof t>[0], params?: Parameters<typeof t>[1]): string =>
+      tAs(getLang(), key, params)
     // v1.22：默认直接放行（用户要求填充不再弹确认）。
     // 这是一次**安全模型的放宽**：原来"人在环"是挡本机其他进程的最后一道，
     // 现在令牌成了唯一门槛。想恢复人工确认就把设置里的开关勾上。
@@ -1446,22 +1477,22 @@ export function registerIpc(ctx: IpcContext): void {
     const win = wc ? BrowserWindow.fromWebContents(wc) : null
     const opts: Electron.MessageBoxOptions = {
       type: 'question',
-      buttons: ['允许', '拒绝'],
+      buttons: [tl('dialog.allow'), tl('dialog.deny')],
       defaultId: 1,
       cancelId: 1,
       noLink: true,
-      title: req.kind === 'copy' ? '复制密码请求' : '浏览器填充请求',
+      title: req.kind === 'copy' ? tl('dialog.copyTitle') : tl('dialog.fillTitle'),
       message:
         req.kind === 'reveal'
-          ? '允许把密码发送到浏览器？'
+          ? tl('dialog.allowReveal')
           : req.kind === 'copy'
-            ? '允许把密码复制到剪贴板？'
-            : '允许保存这个登录信息？',
+            ? tl('dialog.allowCopy')
+            : tl('dialog.allowSave'),
       detail:
-        (req.kind === 'reveal' ? '站点：' : '将保存为新条目。\n\n站点：') +
-        `${req.url ?? '—'}\n用户名：${req.username ?? '—'}` +
-        (req.kind === 'reveal' || req.kind === 'copy' ? `\n条目：${req.title}` : '') +
-        (req.kind === 'copy' ? `\n\n复制后 ${CLIPBOARD_TTL / 1000} 秒自动从剪贴板清除。` : ''),
+        (req.kind === 'reveal' ? tl('dialog.site') : `${tl('dialog.saveAsNew')}\n\n${tl('dialog.site')}`) +
+        `${req.url ?? '—'}\n${tl('dialog.username')}${req.username ?? '—'}` +
+        (req.kind === 'reveal' || req.kind === 'copy' ? `\n${tl('dialog.entry')}${req.title}` : '') +
+        (req.kind === 'copy' ? `\n\n${tl('dialog.copyTtl', { seconds: CLIPBOARD_TTL / 1000 })}` : ''),
     }
     const r = win ? await dialog.showMessageBox(win, opts) : await dialog.showMessageBox(opts)
     return r.response === 0
@@ -1481,7 +1512,7 @@ export function registerIpc(ctx: IpcContext): void {
     // 令牌是桥唯一接受的值，必须与设置页展示的完全一致（之前桥自己 makeToken 导致永远 401）
     const { token, error } = await browserToken()
     if (!token) {
-      return await bridgeSnapshot({ enabled: true, running: false, message: error ?? '配对令牌为空' })
+      return await bridgeSnapshot({ enabled: true, running: false, message: error ?? t('bridgeMsg.emptyToken') })
     }
 
     try {
@@ -1514,7 +1545,7 @@ export function registerIpc(ctx: IpcContext): void {
       return await bridgeSnapshot({
         enabled: true,
         running: false,
-        message: err instanceof Error ? err.message : '启动本地桥失败',
+        message: err instanceof Error ? err.message : t('bridgeMsg.startFailed'),
       })
     }
   }
@@ -1538,7 +1569,7 @@ export function registerIpc(ctx: IpcContext): void {
       bridge = null
     }
     const state = await ensureBridge()
-    return { ...state, message: '令牌已更换，需要到扩展里重新配对' }
+    return { ...state, message: t('bridgeMsg.tokenRegenerated') }
   })
 
   ipcMain.handle(CH.browserOpenExtFolder, async () => {
@@ -1572,7 +1603,7 @@ export function registerIpc(ctx: IpcContext): void {
         enabled: false,
         currentVersion: app.getVersion(),
         status: 'disabled',
-        message: '未配置更新源',
+        message: t('updateMsg.disabled'),
       }
       return updateState
     }
@@ -1648,7 +1679,7 @@ export function registerIpc(ctx: IpcContext): void {
   })
 
   ipcMain.handle(CH.updateOpenReleasePage, async (_e, raw: string) => {
-    if (!isAllowedUrl(raw)) return { ok: false, message: '只允许打开更新源中的 https 链接' }
+    if (!isAllowedUrl(raw)) return { ok: false, message: t('updateMsg.urlNotAllowed') }
     await shell.openExternal(raw)
     return { ok: true }
   })
@@ -1689,7 +1720,7 @@ export function registerIpc(ctx: IpcContext): void {
     const cli = ctx.getCli()
     const dbPath = ctx.config.get().vaultPath
     if (!cli.ok || !cli.path || !dbPath) {
-      return { ok: false, code: 'CLI_NOT_FOUND', message: ERROR_MESSAGE.CLI_NOT_FOUND }
+      return { ok: false, code: 'CLI_NOT_FOUND', message: errorMessage('CLI_NOT_FOUND') }
     }
 
     const r = await withSecret(async (secret) => {
@@ -1697,7 +1728,7 @@ export function registerIpc(ctx: IpcContext): void {
       ctx.sync?.markReloaded()
       return idx.entries
     })
-    if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
+    if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: t('common.locked') }
     return { ok: true, entries: r }
   })
 
@@ -1705,9 +1736,9 @@ export function registerIpc(ctx: IpcContext): void {
     const cli = ctx.getCli()
     const dbPath = ctx.config.get().vaultPath
     if (!cli.ok || !cli.path) {
-      return { ok: false, merged: false, code: 'CLI_NOT_FOUND', message: ERROR_MESSAGE.CLI_NOT_FOUND }
+      return { ok: false, merged: false, code: 'CLI_NOT_FOUND', message: errorMessage('CLI_NOT_FOUND') }
     }
-    if (!dbPath) return { ok: false, merged: false, code: 'VAULT_NOT_FOUND', message: ERROR_MESSAGE.VAULT_NOT_FOUND }
+    if (!dbPath) return { ok: false, merged: false, code: 'VAULT_NOT_FOUND', message: errorMessage('VAULT_NOT_FOUND') }
 
     // 只允许合并"库所在目录内的 .kdbx"，避免被诱导合并任意路径
     if (
@@ -1715,10 +1746,10 @@ export function registerIpc(ctx: IpcContext): void {
       extname(copyPath).toLowerCase() !== '.kdbx' ||
       dirname(copyPath) !== dirname(dbPath)
     ) {
-      return { ok: false, merged: false, code: 'INVALID_ARGUMENT', message: '只能合并库同目录下的 .kdbx 副本' }
+      return { ok: false, merged: false, code: 'INVALID_ARGUMENT', message: t('syncMsg.mergeOnlySameDir') }
     }
     if (!existsSync(copyPath)) {
-      return { ok: false, merged: false, code: 'VAULT_NOT_FOUND', message: '该副本文件已不存在' }
+      return { ok: false, merged: false, code: 'VAULT_NOT_FOUND', message: t('syncMsg.copyMissing') }
     }
 
     let outcome: MergeOutcome | undefined
@@ -1729,7 +1760,7 @@ export function registerIpc(ctx: IpcContext): void {
         outcome = await mergeConflictCopy(cli.path!, dbPath, secret, copyPath, { rootName: ctx.getRootName() })
       }),
     )
-    if (isLocked(r)) return { ok: false, merged: false, code: 'SESSION_LOCKED', message: '请先解锁' }
+    if (isLocked(r)) return { ok: false, merged: false, code: 'SESSION_LOCKED', message: t('common.locked') }
     if (!r.ok) return { ok: false, merged: false, code: r.code, message: r.message }
 
     return {
@@ -1752,24 +1783,24 @@ export function registerIpc(ctx: IpcContext): void {
     try {
       return { ok: true, entries: listBackups(ctx.backupDir), dir: ctx.backupDir }
     } catch (err) {
-      return { ok: false, code: 'BACKUP_LIST_FAILED', message: err instanceof Error ? err.message : '读取备份目录失败' }
+      return { ok: false, code: 'BACKUP_LIST_FAILED', message: err instanceof Error ? err.message : t('backupMsg.listFailed') }
     }
   })
 
   ipcMain.handle(CH.syncBackupNow, () => {
     const dbPath = ctx.config.get().vaultPath
-    if (!dbPath || !existsSync(dbPath)) return { ok: false, code: 'VAULT_NOT_FOUND', message: ERROR_MESSAGE.VAULT_NOT_FOUND }
+    if (!dbPath || !existsSync(dbPath)) return { ok: false, code: 'VAULT_NOT_FOUND', message: errorMessage('VAULT_NOT_FOUND') }
     try {
       const ref = backupNow(dbPath, ctx.backupDir)
       return { ok: true, id: ref.id }
     } catch (err) {
-      return { ok: false, code: 'BACKUP_FAILED', message: err instanceof Error ? err.message : '备份失败' }
+      return { ok: false, code: 'BACKUP_FAILED', message: err instanceof Error ? err.message : t('backupMsg.failed') }
     }
   })
 
   ipcMain.handle(CH.syncCheckBackup, async () => {
     const cli = ctx.getCli()
-    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: ERROR_MESSAGE.CLI_NOT_FOUND }
+    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: errorMessage('CLI_NOT_FOUND') }
 
     const r = await withSecret(async (secret) => {
       const state = await checkOneBackup({
@@ -1781,7 +1812,7 @@ export function registerIpc(ctx: IpcContext): void {
       })
       return { state }
     })
-    if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
+    if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: t('common.locked') }
     return { ok: true, state: r.state }
   })
 
@@ -1800,15 +1831,15 @@ export function registerIpc(ctx: IpcContext): void {
   ipcMain.handle(CH.syncRestoreBackup, async (_e, id: string) => {
     const cli = ctx.getCli()
     const dbPath = ctx.config.get().vaultPath
-    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: ERROR_MESSAGE.CLI_NOT_FOUND }
-    if (!dbPath || !existsSync(dbPath)) return { ok: false, code: 'VAULT_NOT_FOUND', message: ERROR_MESSAGE.VAULT_NOT_FOUND }
+    if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: errorMessage('CLI_NOT_FOUND') }
+    if (!dbPath || !existsSync(dbPath)) return { ok: false, code: 'VAULT_NOT_FOUND', message: errorMessage('VAULT_NOT_FOUND') }
 
     // id 只允许安全字符，且必须落在备份目录内（防目录穿越）
     if (typeof id !== 'string' || !BACKUP_ID_RE.test(id)) {
-      return { ok: false, code: 'INVALID_ARGUMENT', message: '备份标识不合法' }
+      return { ok: false, code: 'INVALID_ARGUMENT', message: t('backupMsg.badId') }
     }
     const target = join(ctx.backupDir, `${id}.kdbx`)
-    if (!existsSync(target)) return { ok: false, code: 'VAULT_NOT_FOUND', message: '该备份文件已不存在' }
+    if (!existsSync(target)) return { ok: false, code: 'VAULT_NOT_FOUND', message: t('backupMsg.fileMissing') }
 
     const r = await withSecret(async (secret) => {
       // 入写队列：写前备份 → 校验备份可读 → 另存当前库 → 覆盖 → 重建索引
@@ -1820,13 +1851,13 @@ export function registerIpc(ctx: IpcContext): void {
           // BACKUP_UNREADABLE 要变成用户能看懂的提示，而不是笼统的"恢复失败"
           const msg = err instanceof Error ? err.message : ''
           if (msg === 'BACKUP_UNREADABLE') {
-            throw new VaultError('UNKNOWN_CLI_ERROR', '该备份无法解密（可能已损坏，或当时用的是别的主密码），已取消恢复')
+            throw new VaultError('UNKNOWN_CLI_ERROR', t('backupMsg.unreadable'))
           }
           throw err
         }),
       )
     })
-    if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
+    if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: t('common.locked') }
     return r
   })
 
@@ -1836,11 +1867,11 @@ export function registerIpc(ctx: IpcContext): void {
     const cli = ctx.getCli()
     const dbPath = ctx.config.get().vaultPath
     if (!cli.ok || !cli.path || !dbPath) {
-      return { ok: false, code: 'CLI_NOT_FOUND', message: ERROR_MESSAGE.CLI_NOT_FOUND }
+      return { ok: false, code: 'CLI_NOT_FOUND', message: errorMessage('CLI_NOT_FOUND') }
     }
 
     const r = await withSecret((secret) => searchEntries(cli.path!, dbPath, secret, term))
-    if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
+    if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: t('common.locked') }
 
     return { ok: true, paths: r, truncated: r.length >= 200 }
   })
@@ -1858,10 +1889,10 @@ export function registerIpc(ctx: IpcContext): void {
   ipcMain.handle(CH.webdavTest, async () => {
     const cfg = ctx.config.get().webdav
     if (!cfg.url || !cfg.username) {
-      return { ok: false, message: '先填服务器地址和用户名' }
+      return { ok: false, message: t('davMsg.needUrlUser') }
     }
     const cred = await davCredentials()
-    if (!cred) return { ok: false, message: '先填 WebDAV 密码（应用密码，不是登录密码）' }
+    if (!cred) return { ok: false, message: t('davMsg.needPassword') }
 
     const client = new WebDavClient({
       baseUrl: cfg.url,
@@ -1885,13 +1916,13 @@ export function registerIpc(ctx: IpcContext): void {
    */
   ipcMain.handle(CH.webdavDownloadVault, async () => {
     const cfg = ctx.config.get().webdav
-    if (!cfg.url || !cfg.username) return { ok: false, message: '先填服务器地址和用户名' }
+    if (!cfg.url || !cfg.username) return { ok: false, message: t('davMsg.needUrlUser') }
     const cred = await davCredentials()
-    if (!cred) return { ok: false, message: '先填 WebDAV 密码（应用密码，不是登录密码）' }
+    if (!cred) return { ok: false, message: t('davMsg.needPassword') }
 
     const target = fixedVaultPath()
     if (existsSync(target)) {
-      return { ok: false, message: `本地已有数据库（${target}），不会覆盖` }
+      return { ok: false, message: t('davMsg.localExists', { path: target }) }
     }
 
     const client = new WebDavClient({
@@ -1905,15 +1936,15 @@ export function registerIpc(ctx: IpcContext): void {
     try {
       const info = await client.stat(remotePath)
       if (!info.exists) {
-        return { ok: false, message: `远端没有找到 ${remotePath}，先确认地址和目录` }
+        return { ok: false, message: t('davMsg.remoteMissing', { path: remotePath }) }
       }
       // 数据库不会这么大；挡住"远端放了个几百 MB 的东西"把内存吃穿
       if (info.size > 100 * 1024 * 1024) {
-        return { ok: false, message: `远端文件异常大（${Math.round(info.size / 1048576)} MB），已放弃下载` }
+        return { ok: false, message: t('davMsg.remoteTooLarge', { mb: Math.round(info.size / 1048576) }) }
       }
       const buf = await client.download(remotePath)
       if (!looksLikeKdbx(buf)) {
-        return { ok: false, message: '远端那个文件不是 KeePass 数据库（文件头不对）' }
+        return { ok: false, message: t('davMsg.remoteNotDb') }
       }
 
       mkdirSync(dirname(target), { recursive: true })
@@ -1924,7 +1955,7 @@ export function registerIpc(ctx: IpcContext): void {
       console.log('[webdav] 已从远端恢复主库：%s（%d 字节）', target, buf.length)
       return { ok: true, path: target, size: buf.length }
     } catch (err) {
-      return { ok: false, message: err instanceof Error ? err.message : '下载失败' }
+      return { ok: false, message: err instanceof Error ? err.message : t('davMsg.downloadFailed') }
     }
   })
 

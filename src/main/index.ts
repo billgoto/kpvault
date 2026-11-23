@@ -6,6 +6,7 @@ import { SessionStore } from './session/store'
 import { registerIpc } from './ipc'
 import { detectCli } from './cli/locator'
 import { createTray, type TrayHandle } from './tray'
+import { initLang, t } from './i18n'
 import { SyncWatcher } from './sync/engine'
 import { CH } from '../shared/channels'
 
@@ -43,7 +44,7 @@ let globalShortcutOn = false
 
 const sessionStore = new SessionStore()
 let config: ConfigStore
-let cliStatus: CliStatus = { ok: false, reason: '尚未探测' }
+let cliStatus: CliStatus = { ok: false, reason: '' }
 let entries: EntrySummary[] = []
 const throttle = { failures: 0, until: 0 }
 const clipboardTimer: { id: NodeJS.Timeout | null } = { id: null }
@@ -291,6 +292,12 @@ app.whenReady().then(async () => {
 
   config = new ConfigStore(app.getPath('userData'))
   sessionStore.setIdleTimeout(config.get().session.idleTimeoutMs)
+  // 界面语言：**必须在 registerIpc 与 createWindow 之前定下来** ——
+  // preload 的首屏语言（同步 IPC）和托盘/对话框文案都读这里。
+  // `app.getLocale()` 只有 ready 之后才准，所以不能放进模块顶层。
+  initLang(config.get().ui.language, app.getLocale())
+  // 初始状态文案要在 initLang 之后再求值（模块顶层时还不知道语言）
+  cliStatus = { ok: false, reason: t('cliMsg.notProbed') }
   applyCsp()
 
   syncWatcher = new SyncWatcher({
@@ -402,7 +409,7 @@ app.whenReady().then(async () => {
   // 留一个仅含「退出」的极简菜单兜底，避免用户彻底失去退出途径。
   if (!tray.ok) {
     Menu.setApplicationMenu(
-      Menu.buildFromTemplate([{ label: '文件', submenu: [{ label: '退出', click: quitApp }] }]),
+      Menu.buildFromTemplate([{ label: t('menu.file'), submenu: [{ label: t('menu.quit'), click: quitApp }] }]),
     )
   }
 

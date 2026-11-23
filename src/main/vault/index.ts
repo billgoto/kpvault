@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs'
 import { runCli } from '../cli/runner'
-import { ERROR_MESSAGE, mapCliError, type CliErrorCode } from '../cli/errors'
+import { errorMessage, mapCliError, type CliErrorCode } from '../cli/errors'
 import { isRecycleGroup } from '../../shared/recycle'
 import type { EntrySummary } from '../../shared/types'
 
@@ -10,7 +10,7 @@ export class VaultError extends Error {
     public readonly code: CliErrorCode,
     message?: string,
   ) {
-    super(message ?? ERROR_MESSAGE[code])
+    super(message ?? errorMessage(code))
     this.name = 'VaultError'
   }
 }

@@ -2,6 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { useSessionStore } from '../stores/session'
 import { useUiStore } from '../stores/ui'
+import { t } from '../i18n'
 
 const session = useSessionStore()
 const ui = useUiStore()
@@ -39,11 +40,11 @@ function togglePassword(): void {
           </svg>
         </div>
         <h1>KPVault</h1>
-        <p>输入主密码，解锁你的密码库</p>
+        <p>{{ t('unlock.subtitle') }}</p>
       </div>
 
       <form class="login-form" @submit.prevent="submit">
-        <label for="master-password">主密码</label>
+        <label for="master-password">{{ t('unlock.label') }}</label>
         <div class="login-field">
           <svg class="login-field-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="4" y="10" width="16" height="11" rx="2" />
@@ -56,14 +57,14 @@ function togglePassword(): void {
             :type="showPassword ? 'text' : 'password'"
             autocomplete="off"
             spellcheck="false"
-            placeholder="请输入主密码"
+            :placeholder="t('unlock.placeholder')"
             :disabled="ui.busy"
           />
           <button
             class="login-eye"
             type="button"
-            :title="showPassword ? '隐藏密码' : '显示密码'"
-            :aria-label="showPassword ? '隐藏密码' : '显示密码'"
+            :title="showPassword ? t('detail.hidePassword') : t('detail.showPassword')"
+            :aria-label="showPassword ? t('detail.hidePassword') : t('detail.showPassword')"
             @click="togglePassword"
           >
             <svg v-if="!showPassword" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -87,7 +88,7 @@ function togglePassword(): void {
 
         <button class="login-submit" type="submit" :disabled="ui.busy || !session.password">
           <span v-if="ui.action === 'unlock'" class="spinner sm" />
-          {{ ui.action === 'unlock' ? '正在解锁…' : '解锁' }}
+          {{ ui.action === 'unlock' ? t('unlock.submitting') : t('unlock.submit') }}
         </button>
       </form>
 
@@ -104,7 +105,7 @@ function togglePassword(): void {
             <path d="M12 2.5 20 6v5.5c0 5-3.4 8.4-8 10-4.6-1.6-8-5-8-10V6l8-3.5Z" />
             <path d="m9 12 2 2 4-4" />
           </svg>
-          主密码仅用于本地解密，不会保存或上传
+          {{ t('unlock.foot') }}
         </span>
       </div>
     </div>

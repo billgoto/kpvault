@@ -16,6 +16,7 @@
 
 import { addEntry, normalizeGroup, sanitizeTitle, uniqueTitle } from './ops'
 import { VaultError } from './index'
+import { t } from '../i18n'
 import type { CsvImportRowSample, NewEntry } from '../../shared/types'
 
 /** 一次导入的上限：按每条约 1 秒算，2000 条已经是半小时，再多该拆分文件了 */
@@ -226,7 +227,7 @@ export function sanitizeGroup(raw: string): string {
 export function parseImportCsv(text: string): ParsedImport {
   const rows = parseCsvTable(text)
   const headerRow = rows.find((r) => r.cells.some((c) => c.trim() !== ''))
-  if (!headerRow) throw new VaultError('INVALID_ARGUMENT', '文件是空的')
+  if (!headerRow) throw new VaultError('INVALID_ARGUMENT', t('importMsg.emptyFile'))
 
   const header = headerRow.cells.map((c) => c.trim())
   const normalized = header.map(normHeader)
@@ -239,7 +240,7 @@ export function parseImportCsv(text: string): ParsedImport {
   if (mapped.title === undefined) {
     throw new VaultError(
       'INVALID_ARGUMENT',
-      `没有找到标题列。第一行必须是字段名，且至少包含 name（标题）列；当前第一行是：${header.join(', ') || '（空）'}`,
+      t('importMsg.noTitleColumn', { header: header.join(', ') || t('importMsg.emptyHeader') }),
     )
   }
 
@@ -270,14 +271,14 @@ export function parseImportCsv(text: string): ParsedImport {
     if (!title) title = sanitizeTitle(hostOfUrl(url))
 
     if (!title) {
-      skipped.push({ line: row.line, reason: '标题为空，且没有 URL 可以兜底' })
+      skipped.push({ line: row.line, reason: t('importMsg.noTitleNoUrl') })
       continue
     }
 
     const relGroup = sanitizeGroup(at(cells, iGroup))
     records.push({ line: row.line, title, username, url, password, group: relGroup || undefined })
     if (records.length > MAX_IMPORT_ROWS) {
-      throw new VaultError('INVALID_ARGUMENT', `一次最多导入 ${MAX_IMPORT_ROWS} 条，请拆分文件后再试`)
+      throw new VaultError('INVALID_ARGUMENT', t('importMsg.tooManyRows', { max: MAX_IMPORT_ROWS }))
     }
   }
 
@@ -381,7 +382,7 @@ export async function importRecords(
     } catch (err) {
       failed += 1
       if (errors.length < DETAIL_LIMIT) {
-        errors.push({ title, message: err instanceof Error ? err.message : '写入失败' })
+        errors.push({ title, message: err instanceof Error ? err.message : t('importMsg.writeFailed') })
       }
     }
 

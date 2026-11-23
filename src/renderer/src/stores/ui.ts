@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { usePending } from '../composables/usePending'
+import { t } from '../i18n'
 import type { ProgressEvent } from '../../../shared/types'
 
 /**
@@ -57,7 +58,7 @@ export const useUiStore = defineStore('ui', () => {
   /** 遮罩里显示的文案：有进度就带上 x/N，让用户知道在动而不是卡死 */
   const currentLabel = computed(() => {
     const p = progress.value
-    if (p && p.total > 1) return `${p.label}（${p.done}/${p.total}）`
+    if (p && p.total > 1) return p.label + t('ui.progressSuffix', { done: p.done, total: p.total })
     return pendingLabel.value
   })
 

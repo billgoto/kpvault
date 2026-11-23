@@ -1,0 +1,8 @@
+{
+  "appName": {
+    "message": "KPVault Autofill"
+  },
+  "appDesc": {
+    "message": "Fill and save passwords from the local KPVault app (start it from the popup when it is not running; unlock right in the popup)."
+  }
+}

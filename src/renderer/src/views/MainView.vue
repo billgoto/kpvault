@@ -17,6 +17,7 @@ import { useSettingsStore } from '../stores/settings'
 import { useSyncStore } from '../stores/sync'
 import { useUiStore } from '../stores/ui'
 import { fmtTime } from '../utils/format'
+import { t } from '../i18n'
 
 const ui = useUiStore()
 const session = useSessionStore()
@@ -62,11 +63,13 @@ function onWorkspaceClick(e: MouseEvent): void {
 
       <div v-if="session.backupAlarm" class="alarm">
         <span>
-          <strong>备份可能已损坏</strong>：{{ session.backupAlarm?.backupId || '某个备份' }}（{{
-            session.backupAlarm ? fmtTime(session.backupAlarm.at) : ''
-          }}）无法解密。{{ session.backupAlarm?.error }}
+          <strong>{{ t('main.backupAlarmStrong') }}</strong>{{ t('main.backupAlarmBody', {
+            id: session.backupAlarm?.backupId || t('main.someBackup'),
+            time: session.backupAlarm ? fmtTime(session.backupAlarm.at) : '',
+            error: session.backupAlarm?.error ?? '',
+          }) }}
         </span>
-        <button class="mini" @click="openPanel('backup')">查看备份</button>
+        <button class="mini" @click="openPanel('backup')">{{ t('main.viewBackups') }}</button>
       </div>
 
       <p v-if="session.kdfWarning" class="warn">{{ session.kdfWarning }}</p>

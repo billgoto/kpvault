@@ -6,6 +6,7 @@
  *     （退出码、文件是否存在、是否给了密钥文件），再看中英双词表兜底。
  *  2. 新增语言只加词表，不改判定顺序。
  */
+import { t } from '../i18n'
 
 export type CliErrorCode =
   | 'CLI_NOT_FOUND'
@@ -61,17 +62,12 @@ export function mapCliError(input: MapInput): CliErrorCode {
   return 'UNKNOWN_CLI_ERROR'
 }
 
-/** 用户可见文案；不要把 stderr 原文直接抛给用户（可能含路径与内部信息） */
-export const ERROR_MESSAGE: Record<CliErrorCode, string> = {
-  CLI_NOT_FOUND: '未检测到 KeePassXC，请先安装或手动指定位置',
-  CLI_PATH_INVALID: '该目录缺少运行库，请选择完整的 KeePassXC 安装目录',
-  CLI_TIMEOUT: '操作超时，请重试',
-  CLI_OUTPUT_OVERFLOW: '输出异常过大，操作已中止',
-  VAULT_NOT_FOUND: '找不到数据库文件，请重新选择',
-  DB_CORRUPT: '数据库文件已损坏，请从备份恢复',
-  KEY_FILE_ERROR: '密钥文件无效或缺失',
-  INVALID_PASSWORD: '主密码错误',
-  DB_LOCKED: '数据库正被其他程序使用',
-  INVALID_ARGUMENT: '参数不合法',
-  UNKNOWN_CLI_ERROR: '操作失败，请查看日志',
+/**
+ * 用户可见文案；不要把 stderr 原文直接抛给用户（可能含路径与内部信息）。
+ *
+ * 从常量表改成函数（v0.4 双语）：`VaultError` 在**抛出时**求值，
+ * 所以切语言之后新产生的错误自然是新语言；已经显示过的错误文案不会被重译（预期行为）。
+ */
+export function errorMessage(code: CliErrorCode): string {
+  return t(`cliError.${code}`)
 }

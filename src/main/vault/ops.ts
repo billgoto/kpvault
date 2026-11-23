@@ -1,6 +1,7 @@
 import { runCli } from '../cli/runner'
-import { ERROR_MESSAGE, mapCliError, type CliErrorCode } from '../cli/errors'
+import { errorMessage, mapCliError, type CliErrorCode } from '../cli/errors'
 import { VaultError } from './index'
+import { t } from '../i18n'
 
 import type { EntryDetail, EntryPatch, EntrySummary, NewEntry } from '../../shared/types'
 
@@ -128,7 +129,7 @@ export async function changeMasterPassword(
   }
 
   // 两次都不成功，且都不是上面那几种可识别的错误：多半是这个版本的 CLI 不认识 db-edit
-  throw new VaultError('UNKNOWN_CLI_ERROR', '改主密码失败：该版本的 keepassxc-cli 可能不支持 db-edit')
+  throw new VaultError('UNKNOWN_CLI_ERROR', t('opsMsg.changePasswordFailed'))
 }
 
 /**
@@ -203,8 +204,8 @@ export async function addEntry(
   known?: Set<string>,
 ): Promise<string> {
   const title = entry.title.trim()
-  if (!title) throw new VaultError('UNKNOWN_CLI_ERROR', '标题不能为空')
-  if (title.includes('/')) throw new VaultError('UNKNOWN_CLI_ERROR', '标题不能包含 "/"')
+  if (!title) throw new VaultError('UNKNOWN_CLI_ERROR', t('opsMsg.titleEmpty'))
+  if (title.includes('/')) throw new VaultError('UNKNOWN_CLI_ERROR', t('opsMsg.titleSlash'))
 
   await ensureGroup(cliPath, dbPath, secret, entry.group, known)
 
@@ -279,7 +280,7 @@ export function normalizeGroup(raw: string): string {
     .map((x) => x.trim())
     .filter((x) => x.length > 0)
   if (parts.some((x) => x === '.' || x === '..')) {
-    throw new VaultError('INVALID_ARGUMENT', '分组名不能包含 . 或 ..')
+    throw new VaultError('INVALID_ARGUMENT', t('opsMsg.groupDot'))
   }
   return parts.join('/')
 }
@@ -299,7 +300,7 @@ export async function createGroup(
   known?: Set<string>,
 ): Promise<string> {
   const g = normalizeGroup(groupPath)
-  if (!g) throw new VaultError('INVALID_ARGUMENT', '分组名不能为空')
+  if (!g) throw new VaultError('INVALID_ARGUMENT', t('opsMsg.groupEmpty'))
 
   // 父级可能还不存在，逐级创建；每一级的"已存在"都视为成功
   await ensureGroup(cliPath, dbPath, secret, g, known)
@@ -313,7 +314,7 @@ export async function createGroup(
  */
 export async function removeGroup(cliPath: string, dbPath: string, secret: Buffer, groupPath: string): Promise<void> {
   const g = normalizeGroup(groupPath)
-  if (!g) throw new VaultError('INVALID_ARGUMENT', '不能删除根组')
+  if (!g) throw new VaultError('INVALID_ARGUMENT', t('opsMsg.noRootDelete'))
 
   const r = await runCli(cliPath, ['rmdir', dbPath, g], { stdin: [secret], timeoutMs: 30_000 })
   if (r.code !== 0) fail(r)
@@ -335,7 +336,7 @@ export async function moveEntry(
 ): Promise<string> {
   const g = normalizeGroup(targetGroup)
   const leaf = leafOf(entryPath)
-  if (!leaf) throw new VaultError('INVALID_ARGUMENT', '条目路径为空')
+  if (!leaf) throw new VaultError('INVALID_ARGUMENT', t('opsMsg.entryPathEmpty'))
 
   if (g) await ensureGroup(cliPath, dbPath, secret, g, known)
 
@@ -360,8 +361,8 @@ export async function searchEntries(
   term: string,
 ): Promise<string[]> {
   const q = term.trim()
-  if (!q) throw new VaultError('INVALID_ARGUMENT', '搜索关键词不能为空')
-  if (q.length > 128) throw new VaultError('INVALID_ARGUMENT', '搜索关键词过长')
+  if (!q) throw new VaultError('INVALID_ARGUMENT', t('opsMsg.searchEmpty'))
+  if (q.length > 128) throw new VaultError('INVALID_ARGUMENT', t('opsMsg.searchTooLong'))
 
   const r = await runCli(cliPath, ['search', dbPath, q], { stdin: [secret], timeoutMs: 30_000 })
   // 实测：无结果时退出码是 1，stderr 为 "No results for that search term."
@@ -411,11 +412,11 @@ export async function renameGroup(
   const from = normalizeGroup(fromRaw)
   const to = normalizeGroup(toRaw)
 
-  if (!from) throw new VaultError('INVALID_ARGUMENT', '不能重命名根组')
-  if (!to) throw new VaultError('INVALID_ARGUMENT', '新分组名不能为空')
+  if (!from) throw new VaultError('INVALID_ARGUMENT', t('opsMsg.noRootRename'))
+  if (!to) throw new VaultError('INVALID_ARGUMENT', t('opsMsg.newGroupEmpty'))
   if (from === to) return { from, to, moved: 0 }
   if (to.startsWith(`${from}/`)) {
-    throw new VaultError('INVALID_ARGUMENT', '不能把分组改名成它自己的子分组')
+    throw new VaultError('INVALID_ARGUMENT', t('opsMsg.intoOwnChild'))
   }
   // 冲突判断不能只靠外部传入的 known：直接用 entries 推导已存在的分组（含各级前缀），
   // 否则调用方漏传时会退化成"mkdir 幂等成功 → 静默合并两个分组"，破坏性太大。
@@ -428,7 +429,7 @@ export async function renameGroup(
     }
   }
   if (existing.has(to)) {
-    throw new VaultError('INVALID_ARGUMENT', `目标分组「${to}」已存在，请换一个名字`)
+    throw new VaultError('INVALID_ARGUMENT', t('opsMsg.groupExists', { group: to }))
   }
 
   // 先建父级（不含目标本身）
@@ -441,7 +442,7 @@ export async function renameGroup(
   const mk = await runCli(cliPath, ['mkdir', dbPath, to], { stdin: [secret], timeoutMs: 20_000 })
   if (mk.code !== 0) {
     if (GROUP_EXISTS_RE.test(mk.stderr)) {
-      throw new VaultError('INVALID_ARGUMENT', `目标分组「${to}」已存在，请换一个名字`)
+      throw new VaultError('INVALID_ARGUMENT', t('opsMsg.groupExists', { group: to }))
     }
     fail(mk)
   }
@@ -470,5 +471,5 @@ export async function renameGroup(
   return { from, to, moved: total }
 }
 
-export { ERROR_MESSAGE }
+export { errorMessage }
 export type { CliErrorCode }

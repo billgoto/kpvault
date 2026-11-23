@@ -15,6 +15,7 @@ import { existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, extname, join } from 'node:path'
 import type { WebDavClient } from './webdav'
 import { hashBuffer, remoteVaultPath } from './webdav'
+import { t } from '../i18n'
 
 /** 持久化的远端同步状态；配置或库变了就整体作废 */
 export interface RemoteState {
@@ -160,11 +161,11 @@ export class RemoteSyncer {
    * @param mode `auto` 定时、`push` 写库后、`manual` 用户点的（manual 会无视冲突阻塞）
    */
   async syncOnce(mode: 'auto' | 'push' | 'manual', opts: RemoteSyncOptions): Promise<RemoteResult> {
-    if (this.running) return { ok: false, action: 'skipped', message: '同步进行中' }
+    if (this.running) return { ok: false, action: 'skipped', message: t('syncMsg.running') }
 
     const vaultPath = this.deps.getVaultPath()
     if (!vaultPath || !existsSync(vaultPath)) {
-      return { ok: false, action: 'skipped', message: '还没有可同步的库' }
+      return { ok: false, action: 'skipped', message: t('syncMsg.noVault') }
     }
 
     this.running = true
@@ -206,7 +207,7 @@ export class RemoteSyncer {
       return {
         ok: false,
         action: 'blocked',
-        message: `有待处理的冲突副本：${basename(st.pendingConflict.file)}（合并后再同步）`,
+        message: t('syncMsg.pendingConflict', { file: basename(st.pendingConflict.file) }),
       }
     }
 
@@ -233,7 +234,7 @@ export class RemoteSyncer {
         return {
           ok: false,
           action: 'skipped',
-          message: '本地库还是空的，已跳过自动上传（避免顶掉其他设备的库）；确需上传请点「立即同步」',
+          message: t('syncMsg.emptyLocalSkipped'),
         }
       }
       await client.uploadAtomic(remotePath, localBuf)
@@ -241,7 +242,7 @@ export class RemoteSyncer {
       commit({ lastRemoteEtag: after.etag, lastRemoteSize: after.size, lastRemoteHash: localHash })
       this.deps.markSelfWrite()
       this.lastSyncAt = new Date().toISOString()
-      return { ok: true, action: 'created', message: '远端还没有这个库，已上传' }
+      return { ok: true, action: 'created', message: t('syncMsg.created') }
     }
 
     // 首次启用（或配置刚变）：远端已有文件，只能按内容比对
@@ -250,7 +251,7 @@ export class RemoteSyncer {
       const remoteHash = hashBuffer(remoteBuf)
       if (remoteHash === localHash) {
         commit({ lastRemoteHash: remoteHash })
-        return { ok: true, action: 'noop', message: '本地与远端一致' }
+        return { ok: true, action: 'noop', message: t('syncMsg.sameBoth') }
       }
       return this.makeConflict(vaultPath, remoteBuf, remote, localHash, commit)
     }
@@ -262,7 +263,7 @@ export class RemoteSyncer {
       : remote.size !== st.lastRemoteSize
 
     if (!localChanged && !remoteChanged) {
-      return { ok: true, action: 'noop', message: '两端都没有变化' }
+      return { ok: true, action: 'noop', message: t('syncMsg.noChanges') }
     }
 
     if (localChanged && !remoteChanged) {
@@ -277,7 +278,7 @@ export class RemoteSyncer {
       commit({ lastRemoteEtag: after.etag, lastRemoteSize: after.size, lastRemoteHash: localHash })
       this.deps.markSelfWrite()
       this.lastSyncAt = new Date().toISOString()
-      return { ok: true, action: 'uploaded', message: '已上传本地改动' }
+      return { ok: true, action: 'uploaded', message: t('syncMsg.uploaded') }
     }
 
     if (!localChanged && remoteChanged) {
@@ -301,7 +302,7 @@ export class RemoteSyncer {
     const remoteHash = hashBuffer(remoteBuf)
     if (remoteHash === localHash) {
       commit({ lastRemoteHash: remoteHash, lastRemoteEtag: remote.etag, lastRemoteSize: remote.size })
-      return { ok: true, action: 'noop', message: '远端内容与本地相同' }
+      return { ok: true, action: 'noop', message: t('syncMsg.remoteSame') }
     }
 
     // 先落到同目录的临时文件，用 CLI 试读 —— 打不开就一个字节都不动本地库
@@ -319,7 +320,7 @@ export class RemoteSyncer {
       }
     }
     if (!ok) {
-      return { ok: false, action: 'error', message: '远端文件无法用当前主密码打开，已放弃覆盖本地' }
+      return { ok: false, action: 'error', message: t('syncMsg.remoteUnreadable') }
     }
 
     await this.deps.replaceLocal(remoteBuf)
@@ -330,7 +331,7 @@ export class RemoteSyncer {
       lastRemoteSize: remote.size,
     })
     this.lastSyncAt = new Date().toISOString()
-    return { ok: true, action: 'downloaded', message: '远端有更新，已覆盖本地（旧库已备份）' }
+    return { ok: true, action: 'downloaded', message: t('syncMsg.downloaded') }
   }
 
   /** 两端都改过：把远端存成冲突副本，不动本地库，并进入阻塞态 */
@@ -359,7 +360,7 @@ export class RemoteSyncer {
       action: 'conflict',
       // 这个提示要同时覆盖两种场景：① 两端都改过（要合并）；
       // ② 新设备首次绑定已有远端（要的其实是远端那份）。
-      message: `远端已有一个内容不同的库（可能来自其他电脑），已存为「${basename(file)}」；本地库未改动`,
+      message: t('syncMsg.conflictSaved', { file: basename(file) }),
     }
   }
 }

@@ -3,6 +3,7 @@ import { closeAllPanels, openPanel } from '../composables/panels'
 import { useSessionStore } from '../stores/session'
 import { useSettingsStore } from '../stores/settings'
 import { useUiStore } from '../stores/ui'
+import { t } from '../i18n'
 
 const ui = useUiStore()
 const session = useSessionStore()
@@ -27,7 +28,7 @@ function onCheckUpdate(): void {
       :class="{ bad: !session.cli.ok }"
       :title="
         session.cli.ok
-          ? '本应用需要调用 KeePassXC 的命令行组件（keepassxc-cli）来读写密码库'
+          ? t('topbar.cliTitle')
           : (session.cli.reason ?? '')
       "
     >
@@ -37,48 +38,48 @@ function onCheckUpdate(): void {
     <span class="spacer" />
     <button
       :disabled="ui.busy"
-      title="重新查找本机安装的 KeePassXC。首次安装、升级或换了安装目录后点这里"
+      :title="t('topbar.detectTitle')"
       @click="session.detect"
     >
       <span v-if="ui.action === 'detect'" class="spinner xs" />
-      {{ ui.action === 'detect' ? '检测中…' : '重新检测 KeePassXC' }}
+      {{ ui.action === 'detect' ? t('topbar.detecting') : t('topbar.detect') }}
     </button>
     <button
       :disabled="ui.busy"
-      title="KeePassXC 是 Portable 版或装在非默认位置时，手动选它解压后的文件夹；设置一次后会记住"
+      :title="t('topbar.pickDirTitle')"
       @click="session.pickCliDirectory"
     >
       <span v-if="ui.action === 'pickCli'" class="spinner xs" />
-      指定 KeePassXC 目录
+      {{ t('topbar.pickDir') }}
     </button>
-    <button :disabled="ui.busy || !session.unlocked" @click="openPanel('backup')">备份</button>
+    <button :disabled="ui.busy || !session.unlocked" @click="openPanel('backup')">{{ t('topbar.backup') }}</button>
     <button
       :disabled="ui.busy || !session.unlocked"
-      :title="session.unlocked ? '设置' : '请先解锁数据库'"
+      :title="session.unlocked ? t('topbar.settings') : t('topbar.unlockFirst')"
       @click="openPanel('settings')"
     >
-      设置
+      {{ t('topbar.settings') }}
     </button>
     <button
       class="version-btn"
       :class="{ available: settings.update.status === 'available' }"
       :disabled="ui.busy || !settings.update.enabled"
-      :title="settings.update.enabled ? '检查更新' : '更新检查未启用（到设置里打开）'"
+      :title="settings.update.enabled ? t('topbar.checkUpdate') : t('topbar.updateOff')"
       @click="onCheckUpdate"
     >
       <span v-if="ui.action === 'update'" class="spinner xs" />
       {{
         settings.update.status === 'available'
-          ? `有新版本 v${settings.update.latest}`
+          ? t('topbar.newVersion', { version: settings.update.latest ?? '' })
           : `v${settings.update.currentVersion || '—'}`
       }}
     </button>
-    <button :disabled="!session.unlocked" @click="session.lock">锁定</button>
+    <button :disabled="!session.unlocked" @click="session.lock">{{ t('topbar.lock') }}</button>
 
     <!-- 自绘窗口按钮：frame:false 后系统那一栏不再存在；窗口不可最大化 -->
     <div class="win-controls">
-      <button class="win-btn" title="最小化" @click="minimize">−</button>
-      <button class="win-btn close" title="关闭（按设置可能最小化到托盘）" @click="close">×</button>
+      <button class="win-btn" :title="t('topbar.minimize')" @click="minimize">−</button>
+      <button class="win-btn close" :title="t('topbar.close')" @click="close">×</button>
     </div>
   </header>
 </template>

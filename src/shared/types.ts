@@ -2,6 +2,7 @@
  * 主进程 / 渲染进程共用的类型。
  * 只放"过 IPC 的结构"，不放实现，避免两侧定义漂移。
  */
+import type { Lang, LanguageSetting } from './i18n/types'
 
 /** CLI 探测结果 */
 export interface CliStatus {
@@ -140,6 +141,10 @@ export interface AppSettings {
   globalAccelerator: string
   updateEnabled: boolean
   updateBaseUrl: string
+  /** 界面语言设置项：auto = 跟随系统 */
+  language: LanguageSetting
+  /** 按当前设置与系统语言算出的实际语言（渲染层只认这个，不自己再算一遍） */
+  resolvedLanguage: Lang
   /** 填充前是否在应用内弹确认框（默认 false：直接放行，见 §4.8 v1.22） */
   browserConfirmReveal: boolean
   /** WebDAV 同步主库（v1.36） */
@@ -155,6 +160,7 @@ export interface SettingsPatch {
   globalShortcut?: boolean
   updateEnabled?: boolean
   updateBaseUrl?: string
+  language?: LanguageSetting
   browserConfirmReveal?: boolean
   webdav?: WebDavPatch
 }
