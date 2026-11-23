@@ -4,6 +4,8 @@
 
 真正的加解密、读写库、合并库全部交给本机已安装的 `keepassxc-cli`。应用不解析 `.kdbx`、不实现任何密码学算法，所以你手里始终是**标准的 KeePass 库**，随时能用 KeePassXC 官方客户端或其它 KeePass 工具打开。
 
+> English: [README.en.md](README.en.md)
+
 ### 它解决什么问题
 
 | 平时的麻烦 | KPVault 的做法 |

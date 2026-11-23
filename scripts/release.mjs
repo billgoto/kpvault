@@ -4,9 +4,13 @@
  *
  * 双源分发（§14.5）：
  * - update.json  固定放 Gitee latest Release（匿名、URL 恒定；客户端 check.ts 只认这里）；
- * - 安装包 exe   配置了 ASSET_URL 时用 WebDAV PUT 覆盖坚果云同名文件，清单的 url 指向分享页；
- *                当前用的是 releases **文件夹分享页**，同目录还放 KeePassXC 的 zip 供用户一并下载；
- *                未配置 ASSET_URL 时回退旧链路（exe 一起传 Gitee 附件）。
+ * - 安装包 exe   三选一，按下面的优先级决定：
+ *     1) 配了 GITHUB_REPO（或 --github owner/repo）→ 用 GitHub Releases 托管，
+ *        固定 tag `latest` + 固定附件名，清单 url 推导为
+ *        `https://github.com/<repo>/releases/latest/download/<附件名>`；
+ *     2) 配了 ASSET_URL 但没配 GITHUB_REPO → 用 WebDAV PUT 覆盖坚果云同名文件，
+ *        清单 url 指向分享页（当前生产用法，同目录还放 KeePassXC 的 zip）；
+ *     3) 都没配 → 回退旧链路（exe 一起传 Gitee 附件，受 100 MB 上限约束）。
  *
  * 用法：
  *   node scripts/release.mjs [选项]                      # 凭据从 .env 读（见 .env.example）
@@ -17,6 +21,7 @@
  *   --dry-run           只生成清单并打印，不删旧附件、不上传
  *   --notes "文本"      更新说明（默认从 CHANGELOG.md 第一段取，取不到则留空）
  *   --repo owner/name   覆盖目标仓库（默认读 GITEE_RELEASE_REPO 或 goobill/kpvault-releases）
+ *   --github owner/repo 用 GitHub Releases 托管安装包（覆盖 GITHUB_REPO），见上
  *   --asset-url URL     覆盖 .env 的 ASSET_URL（安装包所在的分享页，可为文件夹分享）
  *   --min-supported X   最低支持版本；默认不写入清单（即不阻断任何旧版本升级）。
  *                       仅在确有破坏性变更、需要分段升级时才手动指定
@@ -65,6 +70,9 @@ function loadEnv() {
 loadEnv()
 
 const API = 'https://gitee.com/api/v5'
+const GH_API = 'https://api.github.com'
+const GH_UPLOAD = 'https://uploads.github.com'
+const GH_MAX_BYTES = 2 * 1024 * 1024 * 1024 // GitHub Release 单附件上限
 const GITEE_MAX_BYTES = 100 * 1024 * 1024 // 旧链路：Gitee 单附件上限
 const DAV_MAX_BYTES = 500 * 1024 * 1024 // 双源链路：坚果云 WebDAV 单文件上限
 
@@ -81,13 +89,28 @@ const skipBuild = flag('--skip-build')
 const dryRun = flag('--dry-run')
 const skipAssetUpload = flag('--skip-asset-upload')
 
-const assetUrl = (value('--asset-url') ?? process.env['ASSET_URL'] ?? '').trim()
+const assetUrlRaw = (value('--asset-url') ?? process.env['ASSET_URL'] ?? '').trim()
 const davUser = (process.env['DAV_USER'] ?? '').trim()
 const davPassword = (process.env['DAV_APP_PASSWORD'] ?? '').trim()
 const davUrl = (process.env['DAV_URL'] ?? 'https://dav.jianguoyun.com/dav').trim()
 const davDir = (process.env['DAV_RELEASE_DIR'] ?? '/kpvault/releases').trim()
 const davAssetName = (process.env['DAV_ASSET_NAME'] ?? 'KPVault-Setup.exe').trim()
-const davMode = assetUrl.length > 0
+
+/**
+ * GitHub 托管（优先级最高）：只认 GITHUB_REPO / --github，token 走 GITHUB_TOKEN 或 GH_TOKEN。
+ * 附件名固定（GitHub 上传接口支持 `?name=`，不必改本地文件名），tag 固定 `latest` 反复复用，
+ * 这样 `releases/latest/download/<名字>` 是永久链接，不用每次发版改 .env。
+ */
+const ghRepo = (value('--github') ?? process.env['GITHUB_REPO'] ?? '').trim()
+const ghToken = (process.env['GITHUB_TOKEN'] ?? process.env['GH_TOKEN'] ?? '').trim()
+const ghAssetName = (process.env['GH_ASSET_NAME'] ?? 'KPVault-Setup.exe').trim()
+const githubMode = ghRepo.length > 0
+
+const assetUrl = githubMode
+  ? `https://github.com/${ghRepo}/releases/latest/download/${ghAssetName}`
+  : assetUrlRaw
+/** 坚果云 WebDAV 模式：配了 ASSET_URL 但没走 GitHub */
+const davMode = !githubMode && assetUrl.length > 0
 
 function fail(msg) {
   console.error(`\n✗ ${msg}`)
@@ -125,6 +148,91 @@ async function api(path, init = {}) {
   return { status: res.status, body }
 }
 
+/** GitHub REST 调用：非 2xx 直接抛，调用方要么等它失败、要么自己 catch */
+async function ghApi(path, init = {}) {
+  const res = await fetch(`${GH_API}${path}`, {
+    ...init,
+    headers: {
+      Accept: 'application/vnd.github+json',
+      Authorization: `Bearer ${ghToken}`,
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'kpvault-release',
+      ...(init.headers ?? {}),
+    },
+  })
+  const text = await res.text()
+  let body = null
+  try {
+    body = text ? JSON.parse(text) : null
+  } catch {
+    body = null
+  }
+  if (!res.ok) {
+    throw new Error(`GitHub API ${res.status} ${path}：${(text || '').slice(0, 200)}`)
+  }
+  return body
+}
+
+/**
+ * 把安装包发到 GitHub Releases。
+ *
+ * 固定 tag `latest` + 固定附件名 → `releases/latest/download/<名字>` 是永久链接。
+ * 同名附件必须先删：GitHub 上传接口遇到重名会 422，不像坚果云那样覆盖。
+ */
+async function publishToGithub(filePath, body, version) {
+  const tag = 'latest'
+  let release = null
+  try {
+    release = await ghApi(`/repos/${ghRepo}/releases/tags/${tag}`)
+  } catch {
+    release = null // 404 = 还没有这个 tag 的 release
+  }
+
+  if (!release) {
+    release = await ghApi(`/repos/${ghRepo}/releases`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tag_name: tag, name: `Latest (${version})`, body, draft: false, prerelease: false }),
+    })
+    info(`已创建 GitHub Release：${ghRepo} tag=${tag}`)
+  } else {
+    release = await ghApi(`/repos/${ghRepo}/releases/${release.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: `Latest (${version})`, body }),
+    })
+    info(`已更新 GitHub Release（id=${release.id}）`)
+  }
+
+  for (const a of Array.isArray(release.assets) ? release.assets : []) {
+    if (a.name !== ghAssetName) continue
+    await ghApi(`/repos/${ghRepo}/releases/assets/${a.id}`, { method: 'DELETE' }).catch(() => null)
+    info(`已删除旧附件 ${a.name}`)
+  }
+
+  const buf = readFileSync(filePath)
+  const url = `${GH_UPLOAD}/repos/${ghRepo}/releases/${release.id}/assets?name=${encodeURIComponent(ghAssetName)}`
+  info(`上传 ${ghAssetName}（${human(buf.length)}）到 GitHub…（链路慢时可能要几分钟，最长等 15 分钟）`)
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/vnd.github+json',
+      Authorization: `Bearer ${ghToken}`,
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'kpvault-release',
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': String(buf.length),
+    },
+    body: buf,
+    signal: AbortSignal.timeout(15 * 60 * 1000),
+  })
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    fail(`GitHub 上传失败（HTTP ${res.status}）：${text.slice(0, 200)}`)
+  }
+  info('安装包已上传（同名覆盖语义由「先删后传」实现）')
+}
+
 /**
  * 选出本次要发的安装包。
  *
@@ -151,7 +259,11 @@ async function main() {
   const version = pkg.version
   if (!version || version === '0.0.0') fail('package.json 里没有有效版本号')
 
-  info(`版本：${version}｜目标仓库：${repo}｜安装包分发：${davMode ? '坚果云分享页' : 'Gitee 附件'}`)
+  info(
+    `版本：${version}｜清单仓库：${repo}｜安装包分发：${
+      githubMode ? `GitHub（${ghRepo}）` : davMode ? '坚果云分享页' : 'Gitee 附件'
+    }`,
+  )
 
   if (!skipBuild) {
     info('构建中（electron-vite build）…')
@@ -174,11 +286,12 @@ async function main() {
   info(`安装包：${installer.name}（${human(installer.size)}）`)
   if (stale.length) info(`已忽略非 v${version} 的旧产物：${stale.join('、')}`)
 
-  // 体积门禁：两条链路阈值不同，都不提供绕过开关
-  const maxBytes = davMode ? DAV_MAX_BYTES : GITEE_MAX_BYTES
+  // 体积门禁：三条链路阈值不同，都不提供绕过开关
+  const maxBytes = githubMode ? GH_MAX_BYTES : davMode ? DAV_MAX_BYTES : GITEE_MAX_BYTES
+  const maxLabel = githubMode ? 'GitHub 2 GB' : davMode ? '坚果云 500 MB' : 'Gitee 100 MB'
   if (installer.size > maxBytes) {
     fail(
-      `安装包 ${human(installer.size)} 超过 ${davMode ? '坚果云 500 MB' : 'Gitee 100 MB'} 上限。\n` +
+      `安装包 ${human(installer.size)} 超过 ${maxLabel} 上限。\n` +
         '  按 §14.6 的顺序裁：只带 CLI 真正加载的 DLL → 删 platforms/imageformats/translations → 最大压缩 → 最后才考虑分卷。',
     )
   }
@@ -188,6 +301,9 @@ async function main() {
     // 分享页是文件夹分享：目录里同时提供安装包和 KeePassXC 压缩包。
     // PUT 仍固定用同名文件覆盖，避免目录里残留多个版本的 exe 让用户下错。
     info(`安装包将覆盖上传到 ${davDir}/${davAssetName}（固定文件名，分享链接不变）`)
+  }
+  if (githubMode) {
+    info(`安装包将发布到 GitHub：${ghRepo}（tag=latest，附件名固定 ${ghAssetName}）`)
   }
 
   const sha256 = createHash('sha256').update(readFileSync(installer.path)).digest('hex')
@@ -203,10 +319,14 @@ async function main() {
     pubDate: new Date().toISOString(),
     ...(minSupported ? { minSupportedVersion: minSupported } : {}),
     notes: readNotes(),
-    releasePage: davMode ? assetUrl : giteeReleasePage,
+    releasePage: githubMode
+      ? `https://github.com/${ghRepo}/releases/tag/latest`
+      : davMode
+        ? assetUrl
+        : giteeReleasePage,
     platforms: {
       [platformKey]: {
-        url: davMode ? assetUrl : giteeAssetUrl,
+        url: davMode || githubMode ? assetUrl : giteeAssetUrl,
         size: installer.size,
         sha256,
       },
@@ -227,10 +347,24 @@ async function main() {
   if (davMode && !skipAssetUpload && (!davUser || !davPassword)) {
     fail('已配置 ASSET_URL，但 DAV_USER / DAV_APP_PASSWORD 未填：无法上传安装包到坚果云')
   }
+  if (githubMode && !skipAssetUpload && !ghToken) {
+    fail('已配置 GITHUB_REPO，但 GITHUB_TOKEN / GH_TOKEN 未填：无法上传安装包到 GitHub')
+  }
   if (!token) fail('缺少 GITEE_TOKEN（清单仍需上传到 Gitee latest Release）')
 
   if (davMode && skipAssetUpload) {
     info('已跳过坚果云上传：请确认安装包已由同步客户端覆盖到分享链接对应的同名文件')
+  }
+  if (githubMode && skipAssetUpload) {
+    info('已跳过 GitHub 上传：请确认安装包已手动传到对应的 Release 附件')
+  }
+
+  if (githubMode && !skipAssetUpload) {
+    try {
+      await publishToGithub(installer.path, manifest.notes, version)
+    } catch (err) {
+      fail(`GitHub 发布失败：${err instanceof Error ? err.message : String(err)}`)
+    }
   }
 
   if (davMode && !skipAssetUpload) {
@@ -277,7 +411,7 @@ async function main() {
   }
 
   // 上传新附件：双源模式下 Gitee 只留清单
-  const uploads = davMode
+  const uploads = davMode || githubMode
     ? [{ name: 'update.json', path: manifestPath }]
     : [{ name: 'update.json', path: manifestPath }, { name: installer.name, path: installer.path }]
   for (const file of uploads) {
@@ -305,8 +439,8 @@ async function main() {
   }
   info(`自检通过：匿名可拉到 v${body.version}`)
 
-  if (davMode) {
-    // 分享链接失效（撤销分享/文件被删）只有用户点击时才会发现，这里做一次非致命探测。
+  if (davMode || githubMode) {
+    // 安装包地址失效（撤销分享/附件被删）只有用户点击时才会发现，这里做一次非致命探测。
     // 用 HEAD 避免把 90 MB 安装包拉下来；部分分享页不支持 HEAD，故失败只告警不阻断。
     let hit = await fetch(assetUrl, {
       method: 'HEAD',
