@@ -38,7 +38,7 @@
 
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { putFile } from './dav-put.mjs'
 
@@ -104,6 +104,12 @@ const davAssetName = (process.env['DAV_ASSET_NAME'] ?? 'KPVault-Setup.exe').trim
 const ghRepo = (value('--github') ?? process.env['GITHUB_REPO'] ?? '').trim()
 const ghToken = (process.env['GITHUB_TOKEN'] ?? process.env['GH_TOKEN'] ?? '').trim()
 const ghAssetName = (process.env['GH_ASSET_NAME'] ?? 'KPVault-Setup.exe').trim()
+/** 随安装包一起发到同一 Release 的附加文件（如 portable KeePassXC 的 zip），原文件名上传 */
+const extraAssets = (process.env['EXTRA_ASSETS'] ?? '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter((s) => s.length > 0)
+  .filter((s) => (existsSync(s) ? true : (console.warn(`• 跳过不存在的附加文件：${s}`), false)))
 const githubMode = ghRepo.length > 0
 
 const assetUrl = githubMode
@@ -173,13 +179,39 @@ async function ghApi(path, init = {}) {
   return body
 }
 
+/** 上传一个文件到指定 Release，`assetName` 决定下载地址里显示的文件名 */
+async function ghUploadAsset(releaseId, filePath, assetName) {
+  const buf = readFileSync(filePath)
+  const url = `${GH_UPLOAD}/repos/${ghRepo}/releases/${releaseId}/assets?name=${encodeURIComponent(assetName)}`
+  info(`上传 ${assetName}（${human(buf.length)}）到 GitHub…（链路慢时可能要几分钟，最长等 15 分钟）`)
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Accept: 'application/vnd.github+json',
+      Authorization: `Bearer ${ghToken}`,
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'kpvault-release',
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': String(buf.length),
+    },
+    body: buf,
+    signal: AbortSignal.timeout(15 * 60 * 1000),
+  })
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    fail(`GitHub 上传 ${assetName} 失败（HTTP ${res.status}）：${text.slice(0, 200)}`)
+  }
+  info(`已上传 ${assetName}`)
+}
+
 /**
- * 把安装包发到 GitHub Releases。
+ * 把安装包（以及 EXTRA_ASSETS 里的附加文件）发到 GitHub Releases。
  *
  * 固定 tag `latest` + 固定附件名 → `releases/latest/download/<名字>` 是永久链接。
  * 同名附件必须先删：GitHub 上传接口遇到重名会 422，不像坚果云那样覆盖。
+ * 附加文件沿用原文件名（例如随包的 `KeePassXC-2.8.0-x64.zip`），README 里"下载页有两个文件"才成立。
  */
-async function publishToGithub(filePath, body, version) {
+async function publishToGithub(filePath, body, version, extras = []) {
   const tag = 'latest'
   let release = null
   try {
@@ -204,33 +236,15 @@ async function publishToGithub(filePath, body, version) {
     info(`已更新 GitHub Release（id=${release.id}）`)
   }
 
+  const wanted = new Set([ghAssetName, ...extras.map((p) => basename(p))])
   for (const a of Array.isArray(release.assets) ? release.assets : []) {
-    if (a.name !== ghAssetName) continue
+    if (!wanted.has(a.name)) continue
     await ghApi(`/repos/${ghRepo}/releases/assets/${a.id}`, { method: 'DELETE' }).catch(() => null)
     info(`已删除旧附件 ${a.name}`)
   }
 
-  const buf = readFileSync(filePath)
-  const url = `${GH_UPLOAD}/repos/${ghRepo}/releases/${release.id}/assets?name=${encodeURIComponent(ghAssetName)}`
-  info(`上传 ${ghAssetName}（${human(buf.length)}）到 GitHub…（链路慢时可能要几分钟，最长等 15 分钟）`)
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      Accept: 'application/vnd.github+json',
-      Authorization: `Bearer ${ghToken}`,
-      'X-GitHub-Api-Version': '2022-11-28',
-      'User-Agent': 'kpvault-release',
-      'Content-Type': 'application/octet-stream',
-      'Content-Length': String(buf.length),
-    },
-    body: buf,
-    signal: AbortSignal.timeout(15 * 60 * 1000),
-  })
-  if (!res.ok) {
-    const text = await res.text().catch(() => '')
-    fail(`GitHub 上传失败（HTTP ${res.status}）：${text.slice(0, 200)}`)
-  }
-  info('安装包已上传（同名覆盖语义由「先删后传」实现）')
+  await ghUploadAsset(release.id, filePath, ghAssetName)
+  for (const p of extras) await ghUploadAsset(release.id, p, basename(p))
 }
 
 /**
@@ -361,7 +375,7 @@ async function main() {
 
   if (githubMode && !skipAssetUpload) {
     try {
-      await publishToGithub(installer.path, manifest.notes, version)
+      await publishToGithub(installer.path, manifest.notes, version, extraAssets)
     } catch (err) {
       fail(`GitHub 发布失败：${err instanceof Error ? err.message : String(err)}`)
     }

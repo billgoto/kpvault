@@ -22,7 +22,7 @@ All cryptography, database access and merging is delegated to the `keepassxc-cli
 
 > ⚠️ **Two hard prerequisites**
 >
-> 1. **KeePassXC is not bundled.** The app is only a UI: install KeePassXC (≥ 2.7.0) first, or unzip the portable build shipped on the release page, and let the app locate `keepassxc-cli.exe`.
+> 1. **KeePassXC is not bundled.** The app is only a UI: install KeePassXC (≥ 2.7.0) first, or unzip the portable build shipped on the download page, and let the app locate `keepassxc-cli.exe`.
 > 2. **The master password is stored nowhere and cannot be recovered.** Forget it and the database is gone for good; backups are encrypted with the same password and are equally unreadable.
 
 ## Contents
@@ -48,7 +48,7 @@ All cryptography, database access and merging is delegated to the `keepassxc-cli
 
 ## Quick start
 
-From zero to "filling passwords in the browser" takes about 5 minutes. You need two files, both on the [release page](https://www.jianguoyun.com/p/DRMKh8gQhrzcDhimxLQGIAA): `KPVault-Setup.exe` (the app) and `KeePassXC-2.8.0-x64.zip` (required runtime component).
+From zero to "filling passwords in the browser" takes about 5 minutes. You need two files, both on [GitHub Releases](https://github.com/billgoto/kpvault-releases/releases/latest): `KPVault-Setup.exe` (the app) and `KeePassXC-2.8.0-x64.zip` (required runtime component).
 
 ### Step 1: prepare KeePassXC
 
@@ -131,7 +131,7 @@ Layers:
 | Desktop UI | Electron main process + Vue 3 / Pinia renderer; custom title bar, system tray |
 | Data sync | Built-in WebDAV sync (upload after write, periodic remote comparison, conflict copies) plus detection of external file changes from any sync tool |
 | Browser fill | Custom MV3 extension + in-app local bridge (`127.0.0.1` + pairing token), independent of KeePassXC-Browser |
-| Distribution | `update.json` on Gitee for version checks; the installer is downloaded manually from the release page. **Notify only — never downloads or installs by itself** |
+| Distribution | `update.json` on Gitee for version checks; the installer is downloaded from GitHub Releases. **Notify only — never downloads or installs by itself** |
 
 **Deliberately not done**: bundling or distributing KeePassXC binaries, storing the master password, holding the password in the renderer process, auto-installing updates, silent automatic conflict merging.
 
@@ -170,14 +170,14 @@ Security baseline: the renderer reaches the main process only through a `context
 | Browser (optional) | Chromium-based (Chrome / Edge) to load the unpacked fill extension |
 | WebDAV (optional) | Any WebDAV service such as Nutstore; an **app password** is required, not the login password |
 
-**Release page**: <https://www.jianguoyun.com/p/DRMKh8gQhrzcDhimxLQGIAA> (folder share; a Nutstore account may be required)
+**Downloads**: <https://github.com/billgoto/kpvault-releases/releases/latest> (public repo, anonymous access; speeds from mainland China can be flaky — a proxy helps)
 
 | File | Purpose |
 | :--- | :--- |
 | `KPVault-Setup.exe` | The installer; always overwritten under the same name, so the link never changes |
 | `KeePassXC-2.8.0-x64.zip` | Required portable KeePassXC; unzip anywhere permanent |
 
-Source: <https://gitee.com/goobill/kpvault> · Release manifest repo: <https://gitee.com/goobill/kpvault-releases>
+Source: <https://gitee.com/goobill/kpvault> · Release manifest repo: <https://gitee.com/goobill/kpvault-releases> · Downloads: <https://github.com/billgoto/kpvault-releases/releases/latest>
 
 ---
 
@@ -399,7 +399,7 @@ The config holds the WebDAV app password and the browser pairing token, both pre
 | Switched to a new computer | Use "Restore from WebDAV…" on the second onboarding screen; **do not create a new database** |
 | "No database yet" after upgrading | **Only with v0.2.2 and earlier**: the database used to live in the install directory and the uninstaller removed it. Copy the newest `auto-*.kdbx` from `%APPDATA%\KPVault\backups\` to `%APPDATA%\KPVault\data\main.kdbx`, or use "Restore from WebDAV…"; **do not click "Create database"**. If the file is gone, the in-app backup panel cannot restore directly (it requires the current database to exist) |
 | Deleted an entry and want it back | No undo in the app; restore a backup (the current database is saved aside first) |
-| Two files on the release page | `KPVault-Setup.exe` is the app, `KeePassXC-2.8.0-x64.zip` is the required runtime — you need both |
+| Two files on the download page | `KPVault-Setup.exe` is the app, `KeePassXC-2.8.0-x64.zip` is the required runtime — you need both |
 
 ---
 
@@ -418,7 +418,7 @@ Stack: Electron + electron-vite + Vue 3 / Pinia + TypeScript + Vitest. The main 
 | `npm run release:dry` | Generate `update.json` without uploading, to inspect the manifest |
 | `npm run release` | Full release (see below) |
 
-**Release pipeline**: `update.json` goes to the Gitee `latest` Release; the installer is published either to GitHub Releases (set `GITHUB_REPO`), or overwritten on a Nutstore WebDAV folder (set `ASSET_URL`), or — as a fallback — attached to Gitee. Credentials live in `.env` at the project root (template in `.env.example`, excluded by `.gitignore`, **never commit it**); environment variables injected on the command line take precedence. To sync the installer manually:
+**Release pipeline**: `update.json` goes to the Gitee `latest` Release; the installer and the bundled `KeePassXC-2.8.0-x64.zip` are published to the GitHub `latest` Release (fixed asset names; see `GITHUB_REPO` / `EXTRA_ASSETS` in `.env.example`), and the manifest's download page points at the GitHub Release. Credentials live in `.env` at the project root (template in `.env.example`, excluded by `.gitignore`, **never commit it**); environment variables injected on the command line take precedence. To sync the installer manually:
 
 ```bash
 node scripts/release.mjs --skip-build --skip-asset-upload
