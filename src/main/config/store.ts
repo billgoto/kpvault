@@ -58,11 +58,14 @@ export interface AppConfig {
 }
 
 /**
- * 更新清单地址内置为分发仓库的固定 latest 目录（§14.1：Gitee 只能用 generic provider，
- * 必须固定标签目录，否则 URL 会随版本 tag 变化而失效）。
- * 界面上不再暴露这个字段，需要改的高级场景直接编辑 config.json 的 update.baseUrl。
+ * 更新清单地址：GitHub Releases 的固定 latest 下载目录。
+ *
+ * `check.ts` 会拼成 `${base}update.json`，而 GitHub 的
+ * `releases/latest/download/<asset>` 是永久链接（tag 名无关，取最新非预发布 release），
+ * 所以版本升级不会让地址失效 —— 这也是当初 Gitee 那条链路要固定 tag 目录的原因。
+ * 界面上不暴露这个字段，高级场景直接编辑 config.json 的 update.baseUrl。
  */
-const DEFAULT_UPDATE_BASE_URL = 'https://gitee.com/goobill/kpvault-releases/releases/download/latest/'
+const DEFAULT_UPDATE_BASE_URL = 'https://github.com/billgoto/kpvault-releases/releases/latest/download/'
 
 const DEFAULTS: AppConfig = {
   vaultPath: null,
@@ -95,10 +98,19 @@ const DEFAULTS: AppConfig = {
 export class ConfigStore {
   private readonly file: string
   private data: AppConfig
+  /** load() 里做过迁移就需要回写，否则每次启动都重复迁移（无害但脏） */
+  private migrated = false
 
   constructor(userDataDir: string) {
     this.file = join(userDataDir, 'config.json')
     this.data = this.load()
+    if (this.migrated) {
+      try {
+        this.save()
+      } catch {
+        /* 目录只读等场景不阻断启动，下次再来 */
+      }
+    }
   }
 
   private load(): AppConfig {
@@ -108,7 +120,16 @@ export class ConfigStore {
       const update = { ...DEFAULTS.update, ...parsed.update }
       // 迁移：老配置里 baseUrl 是空串（当年"仓库未就绪"时期的默认值）→ 回落到内置地址，
       // 否则升级上来的用户永远拿到 UPDATE_DISABLED。用户手填的地址一律保留。
-      if (!update.baseUrl || !update.baseUrl.trim()) update.baseUrl = DEFAULT_UPDATE_BASE_URL
+      if (!update.baseUrl || !update.baseUrl.trim()) {
+        update.baseUrl = DEFAULT_UPDATE_BASE_URL
+        this.migrated = true
+      }
+      // v0.3.1 迁移：清单从 Gitee 分发仓库搬到 GitHub Releases（Gitee 只留源码）。
+      // 只精确命中"旧的默认分发地址"，用户手改过的其它地址一律保留。
+      if (/^https?:\/\/gitee\.com\/goobill\/kpvault-releases\//i.test(update.baseUrl)) {
+        update.baseUrl = DEFAULT_UPDATE_BASE_URL
+        this.migrated = true
+      }
       return {
         ...structuredClone(DEFAULTS),
         ...parsed,

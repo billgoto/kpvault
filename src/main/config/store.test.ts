@@ -4,8 +4,10 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { ConfigStore } from './store'
 
-/** 内置的更新清单地址（§14.1 固定 latest 标签目录） */
-const BUILT_IN = 'https://gitee.com/goobill/kpvault-releases/releases/download/latest/'
+/** 内置的更新清单地址（v0.3.1 起：GitHub Releases 固定 latest 目录） */
+const BUILT_IN = 'https://github.com/billgoto/kpvault-releases/releases/latest/download/'
+/** v0.3.0 及更早的默认地址，用于迁移用例 */
+const LEGACY_GITEE = 'https://gitee.com/goobill/kpvault-releases/releases/download/latest/'
 
 const makeDir = (): string => mkdtempSync(join(tmpdir(), 'kp-config-'))
 
@@ -45,6 +47,18 @@ describe('ConfigStore：更新清单地址内置', () => {
     const cfg = new ConfigStore(dir).get()
     expect(cfg.update.baseUrl).toBe(custom)
     expect(cfg.update.enabled).toBe(true)
+  })
+
+  it('旧默认地址（Gitee 分发仓库）自动迁移到 GitHub，并回写配置', () => {
+    const dir = makeDir()
+    writeConfig(dir, { enabled: true, baseUrl: LEGACY_GITEE })
+    const cfg = new ConfigStore(dir).get()
+    expect(cfg.update.baseUrl).toBe(BUILT_IN)
+    // 迁移结果必须落盘，否则每次启动都重复迁移
+    const onDisk = JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8')) as {
+      update: { baseUrl: string }
+    }
+    expect(onDisk.update.baseUrl).toBe(BUILT_IN)
   })
 
   it('patch 后落盘：地址与开关都能读回', () => {

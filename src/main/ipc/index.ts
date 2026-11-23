@@ -1610,18 +1610,22 @@ export function registerIpc(ctx: IpcContext): void {
     return updateState
   }
 
-  /** 打开链接的白名单：只允许 https + gitee.com 或配置的更新源主机 */
+  /**
+   * 打开链接的白名单：只允许 https + 更新源所在主机。
+   *
+   * v0.3.1 起清单与安装包都托管在 GitHub Releases（Gitee 只留源码），
+   * 所以这里只认 github.com 与它下载时重定向到的域名。
+   * **写死在代码里，不动态信任清单里的 url** —— 否则清单被替换就能把用户导向任意站点。
+   */
   const isAllowedUrl = (raw: string): boolean => {
     try {
       const u = new URL(raw)
       if (u.protocol !== 'https:') return false
-      // 安装包改走坚果云分享页后，下载页 / 安装包链接会落在这两个 host。
-      // 写死在代码里，不动态信任清单里的 url —— 否则清单被替换就能把用户导向任意站点。
       const hosts = new Set([
-        'gitee.com',
-        'www.gitee.com',
-        'jianguoyun.com',
-        'www.jianguoyun.com',
+        'github.com',
+        'www.github.com',
+        'objects.githubusercontent.com',
+        'release-assets.githubusercontent.com',
       ])
       const base = ctx.config.get().update.baseUrl.trim()
       if (base) {
