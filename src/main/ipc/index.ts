@@ -1,5 +1,5 @@
 import { app, BrowserWindow, clipboard, dialog, ipcMain, safeStorage, shell, type WebContents } from 'electron'
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, extname, join } from 'node:path'
 import { CH } from '../../shared/channels'
 import type {
@@ -158,6 +158,22 @@ export function registerIpc(ctx: IpcContext): void {
     ctx.setRootName(idx.rootName)
     ctx.buried.list = idx.buried
     markFresh()
+    // 诊断（v1.58）：打包版没有控制台，落盘一份才能远程排查"索引为什么是空的"。
+    // 只记统计与退出码，**不记 CSV 内容**（那是明文密码）。
+    try {
+      const d = idx.debug
+      const line =
+        `${new Date().toISOString()} entries=${idx.entries.length} buried=${idx.buried.length}` +
+        ` code=${d?.code} ms=${d?.ms} outBytes=${d?.stdoutBytes} lines=${d?.lineCount}` +
+        ` secretLen=${secret.length} secretNonZero=${secret.some((b) => b !== 0)}` +
+        ` root=${JSON.stringify(idx.rootName)} err=${JSON.stringify(d?.stderrHead ?? '')}`
+      console.warn('[vault] index: ' + line)
+      const p = join(app.getPath('userData'), 'diagnose.log')
+      appendFileSync(p, line + '\n')
+      if (statSync(p).size > 64 * 1024) writeFileSync(p, '')
+    } catch {
+      /* 诊断失败绝不能影响解锁 */
+    }
     return idx
   }
 
@@ -191,7 +207,7 @@ export function registerIpc(ctx: IpcContext): void {
       h: hostOf(e.url ?? ''),
     }))
     const groups = [...new Set(entries.map((e) => e.g).filter(Boolean))].sort()
-    return { ...indexMeta(), entries, groups }
+    return { ...indexMeta(), entries, groups, buriedCount: ctx.buried.list.length }
   }
 
   /**
@@ -221,8 +237,18 @@ export function registerIpc(ctx: IpcContext): void {
       return { ok: false, code: 'BACKUP_FAILED', message: '备份失败，操作已中止（不会在没有备份的情况下改库）' }
     }
 
+    /**
+     * **只执行一次**（v1.57）。
+     *
+     * 早期版本这里连着 `await action()` 了两次：第一次在 try 里只为拿错误码，
+     * 第二次又执行一遍再重建索引。结果每个写操作真正跑两遍 ——
+     * 删分组时第二次必然「找不到路径」，于是返回「写入后校验失败」，而调用方的
+     * 「再 rmdir 一次回收站副本」压根没执行，条目安静地留在回收站里（v1.56 那个
+     * "插件里一条也没有"就是这么来的）。新建/移动/重命名同样会第二次失败。
+     */
+    let out: unknown
     try {
-      await action()
+      out = await action()
     } catch (err) {
       // 保留领域错误码（如改主密码时旧密码错 = INVALID_PASSWORD）：一律压成 UNKNOWN 会让调用方
       // 和日志都看不出"到底是凭据错还是 CLI 崩了"
@@ -233,7 +259,6 @@ export function registerIpc(ctx: IpcContext): void {
     try {
       // action 可以返回一个 Buffer 表示"写完之后密钥换了"（改主密码）：随后的重建索引要用新密钥，
       // 否则 applyIndex 会拿旧密码去解密刚改过的库，报 DB_UNREADABLE_AFTER_WRITE。
-      const out = await action()
       const secretAfter = Buffer.isBuffer(out) ? out : secret
       const idx = await applyIndex(cli.path, dbPath, secretAfter)
       return { ok: true, entries: idx.entries }
@@ -465,8 +490,9 @@ export function registerIpc(ctx: IpcContext): void {
     const secret = Buffer.from(req.password, 'utf8')
     try {
       const kdf = await checkKdf(cli.path, target, secret).catch(() => undefined)
-      ctx.session.set(secret, target)
+      // 与 unlockWithPassword 同一顺序：先建索引、再标记已解锁（见那里的说明）
       const idx = await applyIndex(cli.path, target, secret)
+      ctx.session.set(secret, target)
       return { ok: true, entries: idx.entries, kdf }
     } catch {
       secret.fill(0)
@@ -505,8 +531,19 @@ export function registerIpc(ctx: IpcContext): void {
     try {
       const kdf = await checkKdf(cli.path, cfg.vaultPath, secret).catch(() => undefined)
 
-      ctx.session.set(secret, cfg.vaultPath)
+      /**
+       * 顺序很重要（v1.55）：**先重建索引，再标记会话已解锁**。
+       *
+       * `session.set()` 一执行，`isUnlocked()` 立刻为 true，而建索引还要跑一次 CLI
+       * （百毫秒到几秒）。浏览器扩展的 `waitForUnlock` 每 500ms 轮询 `hello`，
+       * 看到 `locked:false` 就立刻 `reveal` —— 那一刻 `getEntries()` 还是空的，
+       * 于是回「条目不存在」。症状正是"刚输完主密码，扩展说条目不存在"。
+       *
+       * 顺带修掉一个隐患：建索引抛错时下面的 `secret.fill(0)` 不会再把已经登记进
+       * 会话的密钥抹成 0（那会留下"显示已解锁、密钥却是全零"的僵尸会话）。
+       */
       const idx = await applyIndex(cli.path, cfg.vaultPath, secret)
+      ctx.session.set(secret, cfg.vaultPath)
       const entries = idx.entries
       ctx.throttle.failures = 0
       ctx.throttle.until = 0
@@ -661,6 +698,32 @@ export function registerIpc(ctx: IpcContext): void {
     return r
   })
 
+  /**
+   * 整组被移进「回收站/原组路径」后，再 `rmdir` 一次彻底删掉（含子组）。
+   *
+   * `rmdir` 对非空组**不报错**：整组连同条目一起进回收站（A-20b）。删分组、重命名分组的
+   * 旧组都会留下这种副本，所以两处都得补这一刀。命中不了 `buried` 就原样返回 ——
+   * 那是"旧组本来就是空的/已彻底删掉"的正常情况，不该报错。
+   */
+  const purgeBuriedGroup = async (
+    cliPath: string,
+    dbPath: string,
+    groupPath: string,
+    fallback: { ok: true; entries: EntrySummary[] },
+  ): Promise<{ ok: true; entries: EntrySummary[] } | { ok: false; code: string; message: string }> => {
+    const prefix = `/${groupPath}/`
+    const hit = ctx.buried.list.find((p) => p.includes(prefix))
+    if (!hit) return fallback
+
+    const at = hit.indexOf(prefix)
+    const buriedGroup = hit.slice(0, at + 1 + groupPath.length)
+    const second = await withSecret((secret) =>
+      runWrite(secret, () => removeGroup(cliPath, dbPath, secret, buriedGroup)),
+    )
+    if (isLocked(second)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
+    return second
+  }
+
   ipcMain.handle(CH.vaultRemoveGroup, async (_e, req: GroupRequest) => {
     const cli = ctx.getCli()
     if (!cli.ok || !cli.path) return { ok: false, code: 'CLI_NOT_FOUND', message: ERROR_MESSAGE.CLI_NOT_FOUND }
@@ -673,18 +736,8 @@ export function registerIpc(ctx: IpcContext): void {
     if (isLocked(first)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
     if (!first.ok) return first
 
-    // 同上：整组被移进「回收站/原组路径」。从 buried 里找出它，用 rmdir 一次性删掉（含子组）。
-    const prefix = `/${req.groupPath}/`
-    const hit = ctx.buried.list.find((p) => p.includes(prefix))
-    if (!hit) return first
-
-    const at = hit.indexOf(prefix)
-    const buriedGroup = hit.slice(0, at + 1 + req.groupPath.length)
-    const second = await withSecret((secret) =>
-      runWrite(secret, () => removeGroup(cli.path!, dbPath, secret, buriedGroup)),
-    )
-    if (isLocked(second)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
-    return second
+    // 整组被移进「回收站/原组路径」：从 buried 里找出它，用 rmdir 一次性删掉（含子组）。
+    return purgeBuriedGroup(cli.path, dbPath, req.groupPath, first)
   })
 
   ipcMain.handle(CH.vaultMoveEntry, async (_e, req: MoveRequest) => {
@@ -718,7 +771,11 @@ export function registerIpc(ctx: IpcContext): void {
       ),
     )
     if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: '请先解锁' }
-    return r
+    if (!r.ok) return r
+
+    // 重命名 = 建新组 + 逐条 mv + rmdir 旧组。`ops.renameGroup` 里那句 rmdir 的注释写着
+    // "若仍有残留会整组进回收站（不会报错）" —— 所以这里跟删分组一样补一刀彻底清理。
+    return purgeBuriedGroup(cli.path, dbPath, req.fromGroup, r)
   })
 
   // ---------- 改主密码 ----------

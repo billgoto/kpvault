@@ -35,6 +35,13 @@ export interface IndexPayload {
   vaultHash: string
   entries: IndexEntry[]
   groups: string[]
+  /**
+   * 回收站里被剔除的条目数（v1.57）。
+   *
+   * 只给扩展一个数字，用来区分"库真的空了"和"条目都在回收站里、被建索引剔掉了"——
+   * 后者曾经只表现为空白列表，连猜都没处下手。
+   */
+  buriedCount: number
 }
 
 export interface BrowserBridgeDeps {

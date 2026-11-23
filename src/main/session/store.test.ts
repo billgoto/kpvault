@@ -42,8 +42,8 @@ describe('SessionStore.lock', () => {
 })
 
 /**
- * 改主密码后换密钥：不能走 set()（它会先 lock('manual') 并广播，
- * 界面会莫名其妙弹回解锁页），旧 Buffer 也必须零化。
+ * 改主密码后换密钥：不能走 set() —— v1.58 起 set() 虽不再广播锁定，但它会重置 ticker、
+ * 重新 touch，语义是"重新登录"；这里只是"同一会话换密钥"。旧 Buffer 也必须零化。
  */
 describe('SessionStore.replaceSecret', () => {
   it('换密钥不触发锁定广播，旧 Buffer 被零化，仍保持解锁', () => {

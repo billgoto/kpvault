@@ -272,6 +272,13 @@ function applyGlobalShortcut(on: boolean): boolean {
 app.on('second-instance', () => {
   if (!gotTheLock) return
   showWindow()
+  // 从 kpvault:// 被拉起时用户视线还在浏览器上（甚至在别的屏幕上）：
+  // 任务栏闪一下，否则窗口出来了也可能被忽略。不解析 argv，安全边界不变。
+  try {
+    mainWindow?.flashFrame(true)
+  } catch {
+    /* 窗口刚好被销毁 */
+  }
 })
 
 app.whenReady().then(async () => {

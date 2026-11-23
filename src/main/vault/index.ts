@@ -26,6 +26,21 @@ export interface IndexResult {
    * 要彻底删掉就得知道副本在哪，而副本不该出现在任何列表里（v1.34）。
    */
   buried: string[]
+  /**
+   * 导出那一趟的原始统计（v1.58 诊断用）。
+   *
+   * **只记长度/行数/退出码，绝不记 CSV 内容** —— 那段里全是明文密码。
+   * 用途：区分"库里真没有条目"（stdout 为空）、"导出被 CLI 跳过了某些条目"
+   * 与"导出正常但解析剔除光了"这三种情况，否则只能盯着一片空白猜。
+   */
+  debug?: {
+    code: number
+    ms: number
+    timedOut: boolean
+    stdoutBytes: number
+    lineCount: number
+    stderrHead: string
+  }
 }
 
 /** 极简 CSV 解析：支持双引号包裹与 "" 转义（实测 notes 含逗号/换行/引号时转义正常） */
@@ -149,9 +164,18 @@ export async function buildIndex(cliPath: string, dbPath: string, secret: Buffer
     throw new VaultError(mapCliError({ code: r.code, stderr: r.stderr, timedOut: r.timedOut, fileExists: true }))
   }
 
-  return parseExportCsv(r.stdout)
-}
-/** KDF 体检（§8.6 加固 1）：只读一行，用来判断是否需要提示用户提升强度 */
+  const parsed = parseExportCsv(r.stdout)
+  // 诊断统计：只有长度与行数，不含任何条目内容
+  parsed.debug = {
+    code: r.code,
+    ms: r.ms,
+    timedOut: r.timedOut,
+    stdoutBytes: Buffer.byteLength(r.stdout, 'utf8'),
+    lineCount: r.stdout.split(/\r?\n/).filter((l) => l.trim() !== '').length,
+    stderrHead: r.stderr.replace(/\s+/g, ' ').trim().slice(0, 200),
+  }
+  return parsed
+}/** KDF 体检（§8.6 加固 1）：只读一行，用来判断是否需要提示用户提升强度 */
 export async function checkKdf(
   cliPath: string,
   dbPath: string,

@@ -10,7 +10,7 @@ function deps(): BrowserBridgeDeps {
     lock: () => {},
     unlock: async () => ({ ok: true }),
     getIndexMeta: () => ({ indexVersion: 'v1', vaultHash: 'h1' }),
-    getIndex: () => ({ indexVersion: 'v1', vaultHash: 'h1', entries: [], groups: [] }),
+    getIndex: () => ({ indexVersion: 'v1', vaultHash: 'h1', entries: [], groups: [], buriedCount: 0 }),
     getEntries: () => [],
     revealPassword: async () => '',
     copyText: async () => {},

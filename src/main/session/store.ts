@@ -27,8 +27,18 @@ export class SessionStore {
     this.idleMs = Math.max(30_000, ms)
   }
 
+  /**
+   * 建立会话。
+   *
+   * **刻意不广播锁定**（v1.58）。`lock()` 会遍历 onLock 回调，而主进程在那里做
+   * `ctx.setEntries([])` —— 解锁流程是"先建索引、再设会话"（索引必须比 `locked:false`
+   * 更早就绪，否则浏览器扩展会抢在索引前面 reveal 报「条目不存在」），所以一旦这里
+   * 走 lock()，刚建好的索引会被立刻清空：界面和桥都显示 0 条，而 diagnose 日志里
+   * 明明记着 213 条。重新登录不是锁定，零化旧密钥 + 重置 ticker 就够了。
+   */
   set(secret: Buffer, vaultPath: string): void {
-    this.lock('manual') // 先清掉可能存在的旧会话
+    if (this.secret) this.secret.fill(0)
+    this.stopTicker()
     this.secret = secret
     this.vaultPath = vaultPath
     this.touch()

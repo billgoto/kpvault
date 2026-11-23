@@ -91,6 +91,7 @@ describe('本地桥（鉴权与协议）', () => {
         getIndex: () => ({
           indexVersion: `${rev}-${indexRev}`,
           vaultHash: 'hash1',
+          buriedCount: 0,
           entries: entries().map((e) => ({
             p: e.path,
             t: e.title,
