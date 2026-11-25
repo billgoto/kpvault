@@ -106,7 +106,12 @@ function readNotes() {
   if (!existsSync(changelog)) return ''
   const text = readFileSync(changelog, 'utf8')
   const first = text.split(/\n##\s+/)[1]
-  return first ? first.split('\n').slice(1).join('\n').trim().slice(0, 800) : ''
+  /**
+   * 上限 1600 字（原来 800）：一个版本里可能同时有界面语言、WebDAV、扩展右键菜单
+   * 这几摊面向用户的改动，800 字会把后面的段落整段切掉 —— 0.4.0 就出现过
+   * "更新说明里只字未提这次最想让人知道的扩展改动"。更新面板没有高度限制，会长。
+   */
+  return first ? first.split('\n').slice(1).join('\n').trim().slice(0, 1600) : ''
 }
 
 /** GitHub REST 调用：非 2xx 直接抛，调用方要么等它失败、要么自己 catch */
