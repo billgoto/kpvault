@@ -594,7 +594,7 @@ async function openUnlockWindow(tabId, entryPath, entryTitle, mode, field, frame
 /* ---------------- 右键菜单：KPVault → 填入账号 / 填入密码 ---------------- */
 
 /**
- * 右键菜单（扩展 0.4.0 重构）：**三层动态账号树**
+ * 右键菜单（扩展 0.4.1 重构）：**三层动态账号树**
  *
  *   KPVault
  *     Example · alice
@@ -1151,7 +1151,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
          * 收到就 `paintMenu()` —— 此刻不在 onShown 期间，改动会作用于**下一次**弹出的菜单，
          * 于是 onShown 走同步快路径时不需要任何 await。
          *
-         * 合并规则（v0.4.0 第二轮）：
+         * 合并规则（v0.4.1 第二轮）：
          *   1. **`isLogin === true` 直接覆盖**，并记住 `sender.frameId` —— 网易邮箱 163 这类
          *      站点把整个登录表单放在 iframe 里，主 frame 一个密码框都没有；点击填充时必须
          *      发回那个 frame 才找得到输入框。

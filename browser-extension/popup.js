@@ -486,7 +486,7 @@ async function fillEntry(e, opts = {}) {
 async function copyField(e, field, btn = null, opts = {}) {
   showError('')
   /**
-   * `label` 必须在这里声明（v0.4.0 修）：原来它写在 `if (r.ok)` 块内，
+   * `label` 必须在这里声明（v0.4.1 修）：原来它写在 `if (r.ok)` 块内，
    * 而 LOCKED / OFFLINE / EMPTY 三个分支都要用它拼提示文案 —— 出了块就是
    * ReferenceError，整个函数在 `showUnlockView` 之前就断了，
    * 症状是「未解锁时点复制毫无反应」（连解锁框都不弹）。
