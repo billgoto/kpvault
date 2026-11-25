@@ -264,7 +264,10 @@ function itemRow(e) {
   sub.className = 'sub'
   sub.textContent = [e.u, e.h].filter(Boolean).join(' · ') || KP_T('pop.noUsername')
   body.append(name, sub)
-  body.addEventListener('click', () => void fillEntry(e))
+  // 兜底：promise 一 reject 就"点了没反应"，必须把话显示出来
+  body.addEventListener('click', () => {
+    fillEntry(e).catch((err) => showError(String((err && err.message) || err)))
+  })
 
   // 复制：账号不敏感直接取；密码要过确认（默认关）+ 主进程写剪贴板
   const acts = document.createElement('div')
@@ -278,7 +281,8 @@ function itemRow(e) {
     b.setAttribute('aria-label', tip)
     b.addEventListener('click', (ev) => {
       ev.stopPropagation()
-      void copyField(e, field, b)
+      // 兜底：弹窗里的 promise 一旦 reject 就"点了没反应"，必须把话显示出来
+      copyField(e, field, b).catch((err) => showError(String((err && err.message) || err)))
     })
     return b
   }
@@ -397,7 +401,13 @@ async function fillEntry(e, opts = {}) {
   // 先探一下页面脚本在不在：比"reveal 把密码取出来才发现填不进去"更早也更准
   let probe = null
   try {
-    probe = await chrome.tabs.sendMessage(tab.id, { scope: 'kpvault-page', action: 'probe' })
+    // frameId: 0 —— content script 现在也注入 iframe（为了 163 这类 iframe 登录页），
+    // 不指定会广播给所有 frame、谁的响应先到就用谁的，弹窗里的"填充"会填错地方
+    probe = await chrome.tabs.sendMessage(
+      tab.id,
+      { scope: 'kpvault-page', action: 'probe' },
+      { frameId: 0 },
+    )
   } catch {
     showError(KP_T('pop.scriptUnreachable', { page: pageLabel(url) }))
     return
@@ -445,11 +455,15 @@ async function fillEntry(e, opts = {}) {
 
   let res
   try {
-    res = await chrome.tabs.sendMessage(tab.id, {
-      scope: 'kpvault-page',
-      action: 'fill',
-      payload: { username: r.username || e.u, password: r.password },
-    })
+    res = await chrome.tabs.sendMessage(
+      tab.id,
+      {
+        scope: 'kpvault-page',
+        action: 'fill',
+        payload: { username: r.username || e.u, password: r.password },
+      },
+      { frameId: 0 },
+    )
   } catch {
     showError(KP_T('pop.fillBroken'))
     return
@@ -471,10 +485,16 @@ async function fillEntry(e, opts = {}) {
  */
 async function copyField(e, field, btn = null, opts = {}) {
   showError('')
+  /**
+   * `label` 必须在这里声明（v0.4.0 修）：原来它写在 `if (r.ok)` 块内，
+   * 而 LOCKED / OFFLINE / EMPTY 三个分支都要用它拼提示文案 —— 出了块就是
+   * ReferenceError，整个函数在 `showUnlockView` 之前就断了，
+   * 症状是「未解锁时点复制毫无反应」（连解锁框都不弹）。
+   */
+  const label = field === 'password' ? KP_T('pop.fieldPassword') : KP_T('pop.fieldUsername')
   const r = await rpc('copy', { path: e.p, field, url: view.url })
 
   if (r?.ok) {
-    const label = field === 'password' ? KP_T('pop.fieldPassword') : KP_T('pop.fieldUsername')
     if (btn) {
       btn.classList.add('ok')
       btn.textContent = '✓'
@@ -709,7 +729,11 @@ $('savePage').addEventListener('click', async () => {
 
   let got = null
   try {
-    got = await chrome.tabs.sendMessage(tab.id, { scope: 'kpvault-page', action: 'collect' })
+    got = await chrome.tabs.sendMessage(
+      tab.id,
+      { scope: 'kpvault-page', action: 'collect' },
+      { frameId: 0 },
+    )
   } catch {
     showError(KP_T('pop.scriptUnreachableShort'))
     return

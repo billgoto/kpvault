@@ -1,20 +1,27 @@
 /**
- * 独立解锁窗口的逻辑。两种用途，由 `mode` 区分：
+ * 独立解锁窗口的逻辑。三种用途，由 `mode` 区分：
  *   - `fill`：解锁 → `reveal` 取明文 → 发给发起页面填进去；
+ *   - `copy`：解锁 → 调 `copy` 让**主进程**写剪贴板 → 通知页面"已复制"（明文不回页面）；
  *   - `save`：解锁 → 向发起页面要"这次要存的那份"（`takeSaveIntent`）→ `save` → 通知页面已保存。
  *
- * 两种都不经手 `storage`：待保存的账号密码由页面通过一次消息交换交给窗口，
+ * 三种都不经手 `storage`：待保存的账号密码由页面通过一次消息交换交给窗口，
  * **绝不放进 URL**（URL 会进历史与日志）。
  */
 
 const params = new URLSearchParams(location.search)
 const tabId = Number(params.get('tab') || 0)
+const frameId = Number(params.get('frame') || 0)
 const entryPath = params.get('path') || ''
 const entryTitle = params.get('title') || ''
-const mode = params.get('mode') === 'save' ? 'save' : 'fill'
+const field = params.get('field') === 'password' ? 'password' : 'username'
+const mode = params.get('mode') === 'save' ? 'save' : params.get('mode') === 'copy' ? 'copy' : 'fill'
+
+const fieldName = field === 'password' ? KP_T('pop.fieldPassword') : KP_T('pop.fieldUsername')
 
 async function pageMessage(action, payload) {
-  return chrome.tabs.sendMessage(tabId, { scope: 'kpvault-page', action, payload })
+  // 必须发回发起填充的那个 frame：登录框可能在 iframe 里（网易邮箱 163 等），
+  // 不带 frameId 会广播给所有 frame，主 frame 的 content script 接不到这个活
+  return chrome.tabs.sendMessage(tabId, { scope: 'kpvault-page', action, payload }, { frameId })
 }
 
 /** 解锁后保存：数据由页面持有，窗口只是把它送进桥 */
@@ -76,12 +83,41 @@ async function fillAfterUnlock() {
   return { ok: true }
 }
 
+/**
+ * 解锁后复制：明文**不经过页面**，由主进程直接写系统剪贴板（25 秒后自动清除）。
+ * 页面只收一句"已复制"，用来弹提示。
+ */
+async function copyAfterUnlock() {
+  let url = ''
+  try {
+    const tab = await chrome.tabs.get(tabId)
+    url = tab.url || ''
+  } catch {
+    return { ok: false, message: KP_T('unl.tabClosed') }
+  }
+
+  const r = await KPUnlock.rpc('copy', { path: entryPath, field, url })
+  if (!r || !r.ok) {
+    return { ok: false, message: (r && r.message) || KP_T('unl.copyFailed') }
+  }
+
+  try {
+    await pageMessage('copied', { field })
+  } catch {
+    /* 页面已切走：剪贴板里已经是新内容，结果不受影响 */
+  }
+  window.close()
+  return { ok: true }
+}
+
 async function onUnlock(password) {
   const r = await KPUnlock.rpc('unlock', { password })
   if (!r || !r.ok) return r
   if (!tabId) return { ok: false, message: KP_T('unl.noOriginTab') }
 
-  return mode === 'save' ? saveAfterUnlock() : fillAfterUnlock()
+  if (mode === 'save') return saveAfterUnlock()
+  if (mode === 'copy') return copyAfterUnlock()
+  return fillAfterUnlock()
 }
 
 KPUnlock.mount(document.getElementById('root'), {
@@ -90,8 +126,12 @@ KPUnlock.mount(document.getElementById('root'), {
       ? entryTitle
         ? KP_T('unl.saveTitled', { title: entryTitle })
         : KP_T('unl.saveCurrent')
-      : entryTitle
-        ? KP_T('unl.fillTitled', { title: entryTitle })
-        : KP_T('unl.fillCurrent'),
+      : mode === 'copy'
+        ? entryTitle
+          ? KP_T('unl.copyTitled', { title: entryTitle, field: fieldName })
+          : KP_T('unl.copyCurrent', { field: fieldName })
+        : entryTitle
+          ? KP_T('unl.fillTitled', { title: entryTitle })
+          : KP_T('unl.fillCurrent'),
   onUnlock,
 })

@@ -109,23 +109,32 @@
   }
 
   /**
-   * 右键菜单要填的那个框。
+   * 右键菜单的显示条件（规则来自用户）：**至少一个能填的普通输入框 + 至少一个能填的密码框**。
    *
-   * `OnClickData` 里没有元素引用也没有坐标，只能靠焦点推断：右键 editable 元素时 Chrome
-   * 一般会把焦点给它，所以先看 `document.activeElement`（可能落在 shadow DOM 深处，逐层往下钻），
-   * 再退到"最近一次聚焦过的可编辑元素"。
-   *
-   * **不再兜底到"页面第一个密码框"**：用户的预期是"填到我右键的那个框"，
-   * 找不到目标就明确提示，别猜一个框填进去。
+   * "普通输入框"用黑名单判定而不是白名单（只认 text/email/tel）：手机号登录常用
+   * `type="number"`，改密页还会混进 `search`、`url` 之类；白名单会把它们漏掉，
+   * 结果就是"明明有密码框却不出菜单"。checkbox/radio/submit 那些才算非文本。
+   * 用 `usableTarget()` 而不是 `visible()`：浮层式登录框常是 `position: fixed`。
    */
-  let lastEditable = null
+  const NON_TEXT_INPUT =
+    /^(hidden|checkbox|radio|submit|button|reset|file|image|range|color|date|time|month|week|datetime-local|password)$/
 
-  const NON_TEXT_INPUT = /^(hidden|checkbox|radio|submit|button|reset|file|image|range|color|date|time|month|week|datetime-local)$/
+  function isPlainInput(el) {
+    if (!el || el.tagName !== 'INPUT') return false
+    if (NON_TEXT_INPUT.test(String(el.type || 'text').toLowerCase())) return false
+    return usableTarget(el)
+  }
+
+  function isLoginPage() {
+    const pws = Array.from(document.querySelectorAll('input[type="password"]')).filter(usableTarget)
+    if (pws.length === 0) return false
+    return Array.from(document.querySelectorAll('input')).some(isPlainInput)
+  }
 
   /**
    * "这个框现在能填吗"。刻意不用 `visible()`：它靠 `offsetParent !== null` 判断，
    * 而 `position: fixed` 的输入框 offsetParent 就是 null，会被误判成"不可见"——
-   * 右键目标恰恰可能是浮层里的输入框。这里用"有没有布局盒子"来判断。
+   * 登录框恰恰常常是浮层里的。这里用"有没有布局盒子"来判断。
    */
   function usableTarget(el) {
     if (!el || !el.isConnected || el.disabled || el.readOnly) return false
@@ -133,77 +142,8 @@
     return r.width > 0 || r.height > 0
   }
 
-  function isEditableEl(el) {
-    if (!el || el.nodeType !== 1) return false
-    const tag = el.tagName
-    if (tag === 'TEXTAREA') return true
-    if (tag === 'INPUT') return !NON_TEXT_INPUT.test(String(el.type || 'text').toLowerCase())
-    return el.isContentEditable === true
-  }
-
-  /** activeElement 可能被 shadow DOM 包着，逐层往里钻到底 */
-  function deepActiveElement() {
-    let el = document.activeElement
-    let guard = 0
-    while (el && el.shadowRoot && el.shadowRoot.activeElement && guard < 10) {
-      el = el.shadowRoot.activeElement
-      guard += 1
-    }
-    return el
-  }
-
-  function editableTarget() {
-    const ae = deepActiveElement()
-    if (isEditableEl(ae) && usableTarget(ae)) return ae
-    if (lastEditable && lastEditable.isConnected && isEditableEl(lastEditable) && usableTarget(lastEditable)) {
-      return lastEditable
-    }
-    return null
-  }
-
-  document.addEventListener(
-    'focusin',
-    (e) => {
-      if (isEditableEl(e.target)) lastEditable = e.target
-    },
-    true,
-  )
-
-  /** 解锁窗口解锁后发来 fill 时，要填回右键时那个框，以及只填哪个字段 */
+  /** 解锁窗口解锁后发来 fill 时，要填回**发起时那组框**（菜单里的「填入账号密码」填的是整组） */
   let pendingFill = null
-
-  /**
-   * 只往**这一个**框写值：不配对、不猜。
-   *
-   * 与 `fillInto()` 的区别是刻意的：`fillInto()` 会按配对关系把另一半填到别的框里
-   * （浮层/弹窗点条目时要的就是整组），而右键菜单的语义是"填我点的这个框"。
-   */
-  function fillSingle(el, value) {
-    if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
-      setValue(el, value)
-    } else {
-      // contenteditable：没有 value，聚焦后插入文本（execCommand 虽已废弃，但仍是唯一稳的跨站方案）
-      el.focus()
-      const sel = window.getSelection()
-      const range = document.createRange()
-      range.selectNodeContents(el)
-      sel.removeAllRanges()
-      sel.addRange(range)
-      let inserted = false
-      try {
-        inserted = document.execCommand('insertText', false, value)
-      } catch {
-        inserted = false
-      }
-      if (!inserted) {
-        el.textContent = value
-        el.dispatchEvent(new Event('input', { bubbles: true }))
-      }
-    }
-    el.dispatchEvent(new Event('blur', { bubbles: true }))
-    el.focus()
-    return { ok: true }
-  }
 
   function setValue(el, value) {
     // textarea 与 input 是两个不同的原型：用错会抛 Illegal invocation
@@ -894,212 +834,173 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
     true,
   )
 
-  /* ---------------- 右键菜单：填入账号密码 ---------------- */
+  /* ---------------- 右键菜单预热 ---------------- */
 
   /**
-   * 右键菜单「KPVault → 填入账号 / 填入密码」的落点。
+   * 把"本页是不是登录页"推给 background。
    *
-   * 语义就一条：**填到右键时那个框**。不找配对框、不判断"像不像登录框"、
-   * 不兜底到页面第一个密码框 —— 用户点的是哪个框就填哪个，猜错了比填不进去更糟。
+   * 为什么由页面侧推、而不是 background 在右键时问：`onShown` 里一旦 `await`，菜单往往
+   * 已经弹出来了，随后的 `update` + `refresh()` 不一定还能改到这一次 —— 实测 Vue/SPA
+   * 登录页就是"右键里什么都没有"。所以提前告知：background 收到就把菜单 `update` 好，
+   * `onShown` 只做同步确认（零 await）。
    *
-   * 两个字段的差别只在数据来源：
-   *   - 账号：直接用扩展缓存里的用户名，**不解密**，所以库锁定也能填；
-   *   - 密码：必须 `reveal`（会解锁/确认），锁定时先存锚点再开解锁窗口。
+   * 上报内容**只有布尔值**，不含任何条目 —— 条目由 SW 自己按 URL 从缓存匹配。
    */
-  async function fillAtEntry(entry, anchor, field) {
-    if (!anchor || !anchor.isConnected) {
-      return { ok: false, message: KP_T('cnt.noAnchor') }
+  let lastMenuReport = { url: '', isLogin: null, at: 0 }
+
+  function reportMenuState(force = false) {
+    const url = location.href
+    const isLogin = isLoginPage()
+
+    /**
+     * iframe 只在"**这里有登录框**"时才上报。
+     *
+     * 网易邮箱 163 这类页面把登录表单整个放在 iframe 里：主 frame 一个密码框都没有，
+     * 若只让顶层上报，菜单永远不出现；但若所有 frame 都上报，没有登录框的那个 frame
+     * 又会用"false + 自己的 URL"把状态冲掉（表现为"有 KPVault 但一个账号都没有"）。
+     * 折中是：iframe 只在 isLogin 为 true 时报，background 侧再按"true 优先"合并。
+     */
+    if (window.top !== window && !isLogin) return
+
+    const now = Date.now()
+    if (
+      !force &&
+      isLogin === lastMenuReport.isLogin &&
+      url === lastMenuReport.url &&
+      now - lastMenuReport.at < 1500
+    ) {
+      return
     }
-    if (!isEditableEl(anchor)) {
-      return { ok: false, message: KP_T('cnt.notInput') }
-    }
-    if (!usableTarget(anchor)) {
-      return { ok: false, message: KP_T('cnt.readonly') }
-    }
+    lastMenuReport = { url, isLogin, at: now }
+    void bg('menuState', { isLogin, url })
+  }
+
+  // 首屏（SPA 渲染可能更晚，补两枪）+ 切回页面 + 聚焦输入框 + 右键前
+  reportMenuState(true)
+  window.setTimeout(() => reportMenuState(), 800)
+  window.setTimeout(() => reportMenuState(), 2500)
+  window.addEventListener('focus', () => reportMenuState())
+  document.addEventListener(
+    'visibilitychange',
+    () => {
+      if (document.visibilityState === 'visible') reportMenuState()
+    },
+    true,
+  )
+  document.addEventListener('focusin', () => reportMenuState(), true)
+  // 右键序列是 mousedown(button=2) → contextmenu → mouseup，两次都在菜单显示前，
+  // 尽量给 SW 留出"写到内存/落 session"的时间
+  document.addEventListener(
+    'mousedown',
+    (e) => {
+      if (e.button === 2) reportMenuState(true)
+    },
+    true,
+  )
+  document.addEventListener('contextmenu', () => reportMenuState(true), true)
+
+  /* ---------------- 右键菜单：填入账号密码 / 复制 ---------------- */
+
+  /**
+   * 右键菜单三级项「填入账号密码」的落点。
+   *
+   * 语义：**整组填进页面上的登录框**。用户已经在菜单里选好了账号，不存在"我右键的是哪个框"
+   * 这层歧义，所以目标框由页面自己挑（第一个能填的密码框 + 配对出的用户名框），
+   * 既不需要先点一下输入框，也不再弹任何选择面板。
+   *
+   * 账号与密码都要，所以必须 `reveal`（会解锁/确认）；锁定时先存目标框与字段再开解锁窗口，
+   * 解锁后窗口发回 `fill`，这里只负责填回同一组框。
+   */
+  async function fillLoginFromMenu(entry) {
+    const pw = Array.from(document.querySelectorAll('input[type="password"]')).find(usableTarget)
+    if (!pw) return { ok: false, message: KP_T('cnt.noPasswordField') }
 
     const done = (res) => {
       if (!res.ok) return { ok: false, message: res.message || KP_T('cnt.fillFailed') }
       closePanel()
       hideOverlay()
-      closeFillPanel()
       return { ok: true }
     }
 
-    // ---- 只填账号：用户名就在扩展缓存里，不解密 ----
-    if (field === 'username') {
-      const username = String(entry.u || '')
-      if (!username) return { ok: false, message: KP_T('cnt.entryNoUsername') }
-      return done(fillSingle(anchor, username))
-    }
-
-    // ---- 只填密码：必须 reveal ----
     let r = await bg('reveal', { path: entry.p, url: location.href })
 
-    /**
-     * 应用没启动（v0.3.5）：拉起后把这次填充做完。
-     * 右键菜单没有浮层可显示进度，用页面内提示顶上（拉起要十几秒）。
-     */
+    // 应用没启动：拉起后把这次填充做完（右键菜单没有浮层，用页面内提示顶住十几秒的空窗）
     if (r && r.code === 'OFFLINE') {
       notify(KP_T('cnt.starting'))
       const b = await bg('ensureBridge')
       if (!b || !b.ok) return { ok: false, message: (b && b.message) || KP_T('cnt.startFailed') }
-      // 语义是"填到我右键的那个框"，锚点失效就不能退回到别的框去猜
-      if (!anchor.isConnected) {
-        return { ok: false, message: KP_T('cnt.anchorLostRightClick') }
-      }
+      // 拉起要十几秒，页面可能已经重渲染：目标框脱离文档就不能再往里写
+      if (!pw.isConnected) return { ok: false, message: KP_T('cnt.startedAnchorLost') }
       if (b.locked) {
-        // 应用窗口承接解锁（方案 B）：等它解锁，然后填回右键的那个框
         notify(KP_T('cnt.unlockRightClick'))
         const w = await bg('waitUnlock')
         if (!w || !w.ok) return { ok: false, message: (w && w.message) || KP_T('cnt.unlockTimeout') }
-        if (!anchor.isConnected) {
-          return { ok: false, message: KP_T('cnt.unlockedRightClick') }
-        }
+        if (!pw.isConnected) return { ok: false, message: KP_T('cnt.unlockedAnchorLost') }
       }
       r = await bg('reveal', { path: entry.p, url: location.href })
     }
 
     if (r && r.code === 'LOCKED') {
-      // 解锁窗口解锁后会发 fill；记住锚点与字段，别让它去填页面里别的框
-      pendingFill = { anchor, field: 'password' }
+      // 解锁窗口发回的 fill 要填回这组框、且账号密码都填 → field: 'both'
+      pendingFill = { anchor: pw, field: 'both' }
       closePanel()
       hideOverlay()
-      closeFillPanel()
       await bg('openUnlock', { path: entry.p, title: entry.t })
       return { ok: true }
     }
     if (!r || !r.ok) return { ok: false, message: (r && r.message) || KP_T('cnt.getPasswordFailed') }
     if (!r.password) return { ok: false, message: KP_T('cnt.entryNoPassword') }
 
-    return done(fillSingle(anchor, r.password))
+    return done(fillInto(pw, { username: r.username || entry.u, password: r.password }))
   }
-
-  /** 候选面板：右键命中的站点有多条账号时，让用户先选一条再填 */
-  let fillPanel = null
-
-  function closeFillPanel() {
-    if (!fillPanel) return
-    fillPanel.host.remove()
-    fillPanel = null
-    window.removeEventListener('keydown', onFillKey, true)
-    window.removeEventListener('mousedown', onFillOutside, true)
-  }
-
-  function onFillKey(e) {
-    if (e.key !== 'Escape') return
-    e.stopPropagation()
-    closeFillPanel()
-  }
-
-  /** 点面板外关闭。closed shadow 里的事件在外部监听时会被重定向到 host，只能靠 composedPath 判断 */
-  function onFillOutside(e) {
-    if (!fillPanel) return
-    const path = typeof e.composedPath === 'function' ? e.composedPath() : []
-    if (path.includes(fillPanel.host)) return
-    closeFillPanel()
-  }
-
-  const FILL_PANEL_CSS =
-    OVERLAY_CSS +
-    `
-.kp-fill-wrap { ${FONT} color: #e6e8ee; width: 280px; max-height: 300px; overflow-y: auto; box-sizing: border-box;
-  background: #111318; border: 1px solid #2a2f3a; border-radius: 8px; padding: 6px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); }
-.kp-close { float: right; background: none; border: none; padding: 0 2px; color: #8b93a7; font: inherit; cursor: pointer; }
-.kp-close:hover { color: #e6e8ee; }
-.kp-err { padding: 6px 4px 0; font-size: 11px; color: #ff8b8b; }
-.kp-err.hidden { display: none; }
-`
 
   /**
-   * `anchor` 在打开面板时就抓住：点面板按钮会让焦点转移，
-   * 之后再读 activeElement 就不是用户右键的那个框了。
+   * 右键菜单「KPVault → 复制账号 / 复制密码」（v0.4.0）。
+   *
+   * 与填充的区别：**不需要锚点**（完全不碰页面 DOM），所以空白处、链接上、选中文字上
+   * 右键都能用。剪贴板由**主进程**写 —— 扩展自始至终看不到明文，「25 秒后自动清除」
+   * 也是主进程做的，和弹窗里的复制按钮、桌面端「复制密码」是同一套行为。
+   *
+   * 锁定时走独立解锁窗口（`mode: 'copy'`）：解锁后窗口自己调 `copy`，明文不回页面。
    */
-  function openFillPanel(items, anchor, field) {
-    closeFillPanel()
-    closePanel()
-    hideOverlay()
+  async function copyAtEntry(entry, field) {
+    const f = field === 'password' ? 'password' : 'username'
+    const name = f === 'password' ? KP_T('pop.fieldPassword') : KP_T('pop.fieldUsername')
 
-    const host = document.createElement('div')
-    host.style.cssText = 'position:fixed;right:16px;top:16px;z-index:2147483647;'
-    const shadow = host.attachShadow({ mode: 'closed' })
-
-    const style = document.createElement('style')
-    style.textContent = FILL_PANEL_CSS
-
-    const wrap = document.createElement('div')
-    wrap.className = 'kp-fill-wrap'
-
-    const head = document.createElement('div')
-    head.className = 'kp-head'
-    const label = field === 'password' ? KP_T('cnt.fillPassword') : KP_T('cnt.fillUsername')
-    head.textContent = KP_T('cnt.pickFor', { label: label })
-    const close = document.createElement('button')
-    close.type = 'button'
-    close.className = 'kp-close'
-    close.textContent = '×'
-    close.title = KP_T('cnt.close')
-    close.addEventListener('click', closeFillPanel)
-    head.appendChild(close)
-
-    const list = document.createElement('div')
-    list.className = 'kp-list'
-    const msg = document.createElement('div')
-    msg.className = 'kp-err hidden'
-
-    const showMsg = (text) => {
-      msg.textContent = text
-      msg.classList.toggle('hidden', !text)
+    const done = () => {
+      closePanel()
+      hideOverlay()
+      notify(f === 'password' ? KP_T('pop.copiedPassword') : KP_T('pop.copiedUsername'))
+      return { ok: true }
     }
 
-    for (const it of items) {
-      const btn = document.createElement('button')
-      btn.type = 'button'
-      btn.className = 'kp-item'
-      const n = document.createElement('span')
-      n.className = 'n'
-      n.textContent = it.t || KP_T('pop.untitled')
-      const s = document.createElement('span')
-      s.className = 's'
-      s.textContent = [it.u, it.h].filter(Boolean).join(' · ') || KP_T('pop.noUsername')
-      btn.append(n, s)
-      btn.addEventListener('click', async () => {
-        showMsg(KP_T('cnt.filling'))
-        const res = await fillAtEntry(it, anchor, field)
-        // 失败就留在面板里说明原因，别把一个说不清的错误丢给 background 去弹提示
-        if (!res.ok) showMsg(res.message || KP_T('cnt.fillFailed'))
-      })
-      list.appendChild(btn)
+    let r = await bg('copy', { path: entry.p, field: f, url: location.href })
+
+    // 应用没启动：拉起后把这次复制做完（右键菜单没有浮层，用页面内提示顶住十几秒的空窗）
+    if (r && r.code === 'OFFLINE') {
+      notify(KP_T('cnt.starting'))
+      const b = await bg('ensureBridge')
+      if (!b || !b.ok) return { ok: false, message: (b && b.message) || KP_T('cnt.startFailed') }
+      if (b.locked) {
+        // 应用窗口承接解锁（方案 B）：等它解锁，再回来复制
+        notify(KP_T('cnt.unlockToCopy', { name }))
+        const w = await bg('waitUnlock')
+        if (!w || !w.ok) return { ok: false, message: (w && w.message) || KP_T('cnt.unlockTimeout') }
+      }
+      r = await bg('copy', { path: entry.p, field: f, url: location.href })
     }
 
-    const foot = document.createElement('div')
-    foot.className = 'kp-foot'
-    foot.textContent = KP_T('cnt.pickOneHint', { label: label })
-
-    wrap.append(head, list, msg, foot)
-    shadow.append(style, wrap)
-    document.documentElement.appendChild(host)
-    fillPanel = { host, shadow }
-
-    window.addEventListener('keydown', onFillKey, true)
-    // 延后一拍：触发右键菜单的那次 mousedown 不该把刚开的面板关掉
-    window.setTimeout(() => window.addEventListener('mousedown', onFillOutside, true), 0)
-  }
-
-  /** background 转来的右键菜单请求：一条就直接填，多条先让用户选 */
-  async function fillFromMenu(payload) {
-    const items = (payload && payload.items) || []
-    const field = payload && payload.field === 'password' ? 'password' : 'username'
-    if (items.length === 0) return { ok: false, message: KP_T('cnt.siteNoMatch') }
-
-    const anchor = editableTarget()
-    if (!anchor) {
-      return { ok: false, message: KP_T('cnt.clickAnchorFirst') }
+    if (r && r.code === 'LOCKED') {
+      closePanel()
+      hideOverlay()
+      await bg('openUnlock', { mode: 'copy', path: entry.p, title: entry.t, field: f })
+      return { ok: true }
     }
-    if (items.length === 1) return fillAtEntry(items[0], anchor, field)
-
-    openFillPanel(items, anchor, field)
-    return { ok: true }
+    if (r && r.ok) return done()
+    if (r && r.code === 'EMPTY') {
+      return { ok: false, message: r.message || KP_T('pop.entryNoField', { field: name }) }
+    }
+    return { ok: false, message: (r && r.message) || KP_T('cnt.copyFailed') }
   }
 
   /* ---------------- 消息（popup 发来的填充指令） ---------------- */
@@ -1108,13 +1009,13 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
     if (msg?.scope !== 'kpvault-page') return false
     if (msg.action === 'fill') {
       const payload = msg.payload ?? {}
-      // 解锁窗口发来的 fill 没有锚点；如果这次是从右键菜单发起的，就填回当时那个框、且只填那一个字段
+      // 解锁窗口发来的 fill 没有锚点；若这次是从菜单的「填入账号密码」发起的，就填回当时那组框
       const pending = pendingFill && pendingFill.anchor && pendingFill.anchor.isConnected ? pendingFill : null
       pendingFill = null
       let res
-      if (pending) {
-        const value = pending.field === 'password' ? payload.password : payload.username
-        res = value ? fillSingle(pending.anchor, value) : { ok: false, message: KP_T('cnt.emptyValue') }
+      if (pending && pending.field === 'both') {
+        // 菜单里的「填入账号密码」：解锁后把账号和密码一起填回当时那组框
+        res = fillInto(pending.anchor, { username: payload.username, password: payload.password })
       } else {
         res = fill(payload)
       }
@@ -1122,24 +1023,47 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
       if (res.ok) {
         closePanel()
         hideOverlay()
-        closeFillPanel()
       }
       sendResponse(res)
       return false
     }
-    if (msg.action === 'fillFromMenu') {
-      // 异步：要读页面焦点、可能还要 reveal
-      fillFromMenu(msg.payload || {}).then(sendResponse, (e) =>
-        sendResponse({ ok: false, message: String((e && e.message) || e) }),
-      )
+    /**
+     * 右键菜单三级项。payload 只带 `{path, title}`（或再带 `field`）——
+     * 账号列表的选择已经在菜单里完成了，这里不需要候选、也不需要锚点。
+     *
+     * action 用新名字（`menuFill` / `menuCopy`）：扩展更新后，更新前打开的标签页里
+     * 还是旧 content script，它不认识 → background 的 sendMessage 直接 reject →
+     * 提示"刷新这个页面"，而不是把新指令误当成旧语义执行。
+     */
+    if (msg.action === 'menuFill' || msg.action === 'menuCopy') {
+      const p = msg.payload || {}
+      const entry = { p: String(p.path || ''), t: String(p.title || '') }
+      const run =
+        msg.action === 'menuFill'
+          ? fillLoginFromMenu(entry)
+          : copyAtEntry(entry, p.field === 'password' ? 'password' : 'username')
+      run.then(sendResponse, (e) => sendResponse({ ok: false, message: String((e && e.message) || e) }))
       return true
+    }
+    /** 独立解锁窗口在 copy 模式下完成的复制：只用来弹一句提示（明文不经过这里） */
+    if (msg.action === 'copied') {
+      const f = msg.payload?.field === 'password' ? 'password' : 'username'
+      notify(f === 'password' ? KP_T('pop.copiedPassword') : KP_T('pop.copiedUsername'))
+      sendResponse({ ok: true })
+      return false
     }
     if (msg.action === 'collect') {
       sendResponse(collect())
       return false
     }
     if (msg.action === 'probe') {
-      sendResponse({ ok: true, hasPassword: passwordFields().length > 0, url: location.href })
+      sendResponse({
+        ok: true,
+        hasPassword: passwordFields().length > 0,
+        // 右键菜单的显示条件（见 isLoginPage）；popup 只用 hasPassword
+        isLogin: isLoginPage(),
+        url: location.href,
+      })
       return false
     }
     if (msg.action === 'takeSaveIntent') {

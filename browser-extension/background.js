@@ -525,7 +525,13 @@ chrome.windows.onRemoved.addListener((id) => {
   if (id === unlockWinId) unlockWinId = null
 })
 
-async function openUnlockWindow(tabId, entryPath, entryTitle, mode) {
+/**
+ * `mode`：fill（取密码填入页面）、copy（解锁后把账号/密码写进剪贴板）或 save（解锁后保存这份登录）。
+ * 待保存的账号密码**不进 URL**，由窗口通过 takeSaveIntent 向页面要。
+ *
+ * `field` 只有 copy 模式用：解锁窗口据此决定复制账号还是密码（明文不回页面）。
+ */
+async function openUnlockWindow(tabId, entryPath, entryTitle, mode, field, frameId = 0) {
   // 旧窗口可能指向另一个条目，直接换掉 —— 复用它会把密码填到错的页面上
   if (unlockWinId != null) {
     try {
@@ -536,11 +542,15 @@ async function openUnlockWindow(tabId, entryPath, entryTitle, mode) {
     unlockWinId = null
   }
 
-  // `mode`：fill（取密码填入页面）或 save（解锁后保存这份登录）。
-  // 待保存的账号密码**不进 URL**，由窗口通过 takeSaveIntent 向页面要。
+  const m = mode === 'save' ? 'save' : mode === 'copy' ? 'copy' : 'fill'
+  const f = field === 'password' ? 'password' : 'username'
+  // `frame`：发起填充的那个 frame（登录框可能在 iframe 里），解锁后要发回同一个
+  const fr = Number.isInteger(frameId) ? frameId : 0
   const query =
     `?tab=${tabId}` +
-    `&mode=${mode === 'save' ? 'save' : 'fill'}` +
+    `&frame=${fr}` +
+    `&mode=${m}` +
+    `&field=${f}` +
     `&path=${encodeURIComponent(entryPath || '')}` +
     `&title=${encodeURIComponent(entryTitle || '')}`
 
@@ -584,47 +594,382 @@ async function openUnlockWindow(tabId, entryPath, entryTitle, mode) {
 /* ---------------- 右键菜单：KPVault → 填入账号 / 填入密码 ---------------- */
 
 /**
- * 为什么要有这条入口：页面浮层靠"我们自己识别输入框"（`input[type=password]` 或
- * `autocomplete=username`），自定义控件、聚焦时机不对的页面会识别不到；
- * 右键菜单的 `contexts: ['editable']` 由**浏览器**判定命中元素可编辑，覆盖面更宽。
+ * 右键菜单（扩展 0.4.0 重构）：**三层动态账号树**
  *
- * 关键限制：`OnClickData` 里**没有元素引用、也没有鼠标坐标**，所以"填到哪个框"只能靠
- * content script 侧的焦点推断（右键 editable 元素时 Chrome 通常会把焦点给它）。
- * 这个推断逻辑全在 `content.js` 的 `editableTarget()` 里，background 只负责把候选条目与字段送过去。
+ *   KPVault
+ *     Example · alice
+ *       填入账号密码
+ *       复制账号
+ *       复制密码
+ *     Example · bob
+ *       …
  *
- * 账号与密码拆成两项：只填账号时**完全不需要解密**（用户名就在扩展缓存里），
- * 连"库锁定"都不影响；只填密码时才走 reveal。
+ * 三个设计要点：
+ *
+ * 1. **只在登录页出现**。判定交给 content 侧（`isLoginPage()`：至少一个能填的普通输入框 +
+ *    至少一个能填的密码框），因为只有 DOM 说得准；background 用 `probe` 问一次。
+ *    原来的 `contexts: ['editable']` 做不到这一点 —— 任何输入框（包括搜索框）上右键都会冒出来。
+ *
+ * 2. **账号子树只能动态填**（取决于当前页面匹配到哪些条目），用 `onShown` 在菜单显示前刷槽位。
+ *    槽位必须**预建**：`create` 的父子关系要在父项回调里建立，若在 `onShown` 里边建边刷，
+ *    三层回调链会拖到菜单已经显示之后才完成，用户看到的是上一次的菜单。
+ *    预建骨架后 `onShown` 只剩 `update`，稳定得多。
+ *
+ * 3. **点击时不能靠内存记"第 3 槽是谁"**：MV3 的 SW 随时会被回收，而菜单可能挂很久。
+ *    所以 `onShown` 把这次槽位对应的条目写进 `chrome.storage.session`（内存存储、不落盘、
+ *    关浏览器即清空），点击时按 tabId 取回来。
  */
 const MENU_ROOT = 'kpvault'
-const MENU_FILL_USER = 'kpvault:fill-username'
-const MENU_FILL_PASS = 'kpvault:fill-password'
+const MENU_EMPTY = 'kpvault:empty'
+const MENU_MORE = 'kpvault:more'
+/** 账号槽位上限：正常站点 1–3 个账号；再多菜单就没法点了，超出部分提示去扩展弹窗 */
+const MENU_MAX = 8
+/** 三层结构：kpvault:e0（账号）→ kpvault:e0:fill（动作） */
+const slotId = (i) => `${MENU_ROOT}:e${i}`
+const slotActId = (i, act) => `${MENU_ROOT}:e${i}:${act}`
+const SLOT_RE = /^kpvault:e(\d+)(?::(fill|user|pass))?$/
 
-/** 幂等重建（先 removeAll）：SW 反复唤醒时不会重复创建，改名也只改一处 */
-function buildContextMenus() {
+/** `onShown` 写、`onClicked` 读：`{ [tabId]: { url, items, at } }` */
+const MENU_STATE_KEY = 'menuItems'
+/** 只留最近这些标签页的槽位映射，避免 session 存储无限增长 */
+const MENU_STATE_TABS = 20
+
+function menuTitle(entry) {
+  const title = String(entry.t || KP_T('pop.untitled'))
+  const user = String(entry.u || '')
+  const text = user ? `${title} · ${user}` : title
+  // 菜单宽度有限，太长的标题会把子菜单箭头挤掉
+  return text.length > 48 ? text.slice(0, 45) + '…' : text
+}
+
+/**
+ * 菜单骨架是否已建完。
+ *
+ * 初值 `true`：SW 被回收后重启时，菜单由浏览器持久化着，不需要重建；
+ * 只有 `buildMenuSkeleton()` 会临时置 `false`（先 removeAll 再逐项 create，
+ * 那段时间里 update 任何 id 都会报 "Cannot find menu item with id kpvault:e7"）。
+ */
+let menuReady = true
+/** 骨架里 create 完成的项数，够 MENU_TOTAL 才算就绪 */
+let menuCreated = 0
+/** 重建代次：并发重建时只认最新一轮 */
+let menuGeneration = 0
+const MENU_TOTAL = 3 + MENU_MAX * 4
+/** 最近一次想画的菜单状态：骨架没就绪时先存着，建完立刻补画 */
+let lastPaint = null
+
+/**
+ * 发一次 update，失败就算了。
+ *
+ * **必须用 Promise 形式**：`update` 对一个不存在的 id 失败时**不会调用 callback**
+ * （所以 callback 里读 `lastError` 根本清不掉），错误会变成
+ * "Unchecked runtime.lastError: Cannot find menu item with id kpvault:e7" 刷到控制台。
+ */
+let updateFailLog = 0
+let lastRebuildAt = 0
+
+function safeUpdate(id, props) {
+  try {
+    const ret = chrome.contextMenus.update(id, props)
+    if (ret && typeof ret.catch === 'function') {
+      ret.catch((err) => {
+        // 只留前 3 条：足够判断"菜单项到底存不存在"，又不会刷爆控制台
+        if (updateFailLog < 3) {
+          updateFailLog += 1
+          console.warn('[kpvault] menu update failed', id, String((err && err.message) || err))
+        }
+        /**
+         * 自愈：项不存在 = 骨架根本没建起来（安装被中断、SW 早期状态错乱等）。
+         * 重建一次，`menuReady` 会重新变 false、建完再补画，整条链路能自己走回来。
+         * 2 秒内只重建一次，避免连环失败把菜单反复 removeAll。
+         */
+        if (Date.now() - lastRebuildAt > 2000) {
+          lastRebuildAt = Date.now()
+          buildMenuSkeleton()
+        }
+      })
+    }
+  } catch {
+    /* 老 Chrome 没有 Promise 版本：宁可少更新，也不要刷错误 */
+  }
+}
+
+/** 骨架建完：补画最近一次状态（很可能就是刚才被跳过的那次上报） */
+function onMenuReady() {
+  menuReady = true
+  console.debug('[kpvault] menu ready', { created: menuCreated })
+  // 补画时重新数一遍：上一次 paint 可能是在窗口期里被挡掉的
+  const state = lastPaint
+  if (state) paintMenu(state)
+}
+
+/**
+ * 幂等重建骨架。`create` 建父项要用回调（同任务内先建父再建子会报
+ * "Cannot find menu item with id"，菜单静默变空），所以三层是嵌套回调建的。
+ *
+ * `menuReady` 在这个窗口里是 false：此时到达的 `menuState` 上报只会记进 `lastPaint`，
+ * 等最后一项 create 回来再补画 —— 否则就会出现
+ * "Cannot find menu item with id kpvault:e7"（扩展刚重载时最容易撞上）。
+ */
+function buildMenuSkeleton() {
+  menuReady = false
+  menuCreated = 0
+  // 代次令牌：onInstalled 与 onStartup 有可能连着触发，旧一轮的 create 回调仍在队列里。
+  // 不认代次的话，旧回调会把新一轮的计数顶到 MENU_TOTAL，导致"提前就绪"、补画时缺项。
+  const gen = ++menuGeneration
+
   chrome.contextMenus.removeAll(() => {
     void chrome.runtime.lastError
-    // 父项建完再建子项：子项先建会报 "Cannot find menu item with id"，菜单静默变空
-    chrome.contextMenus.create({ id: MENU_ROOT, title: 'KPVault', contexts: ['editable'] }, () => {
-      void chrome.runtime.lastError
-      chrome.contextMenus.create({
-        id: MENU_FILL_USER,
-        parentId: MENU_ROOT,
-        title: KP_T('bg.menuFillUsername'),
-        contexts: ['editable'],
+    if (gen !== menuGeneration) return
+
+    const createItem = (opts, done) => {
+      chrome.contextMenus.create(opts, () => {
+        void chrome.runtime.lastError
+        if (gen !== menuGeneration) return
+        menuCreated += 1
+        // 先跑子项的创建，再判就绪：最后一项是 e7 的「复制密码」
+        if (done) done()
+        if (menuCreated >= MENU_TOTAL) onMenuReady()
       })
-      chrome.contextMenus.create({
-        id: MENU_FILL_PASS,
+    }
+
+    createItem({ id: MENU_ROOT, title: 'KPVault', contexts: ['all'], visible: false }, () => {
+      createItem({
+        id: MENU_EMPTY,
         parentId: MENU_ROOT,
-        title: KP_T('bg.menuFillPassword'),
-        contexts: ['editable'],
+        title: KP_T('bg.menuEmpty'),
+        enabled: false,
+        visible: false,
+        contexts: ['all'],
       })
+      createItem({
+        id: MENU_MORE,
+        parentId: MENU_ROOT,
+        // 带参数的文案先按 0 填，真正显示时一定会被 onShown 重写（否则会露出 `{n}` 字面量）
+        title: KP_T('bg.menuMore', { n: 0 }),
+        enabled: false,
+        visible: false,
+        contexts: ['all'],
+      })
+      for (let i = 0; i < MENU_MAX; i += 1) {
+        // 账号项本身不响应点击（有子项的菜单项只负责展开），三个动作挂在它下面
+        // 标题不能留空：Chrome 会把空标题项渲染成一条无法辨认的空白行，
+        // 而"骨架建好后 update 才填真标题"这条路一旦没生效，用户看到的就是空白菜单
+        createItem(
+          { id: slotId(i), parentId: MENU_ROOT, title: '…', visible: false, contexts: ['all'] },
+          () => {
+            createItem({
+              id: slotActId(i, 'fill'),
+              parentId: slotId(i),
+              title: KP_T('bg.menuFill'),
+              visible: false,
+              contexts: ['all'],
+            })
+            createItem({
+              id: slotActId(i, 'user'),
+              parentId: slotId(i),
+              title: KP_T('bg.menuCopyUsername'),
+              visible: false,
+              contexts: ['all'],
+            })
+            createItem({
+              id: slotActId(i, 'pass'),
+              parentId: slotId(i),
+              title: KP_T('bg.menuCopyPassword'),
+              visible: false,
+              contexts: ['all'],
+            })
+          },
+        )
+      }
     })
   })
 }
 
-// 菜单项由浏览器持久化，SW 空闲退出不会丢；只在安装/更新与浏览器启动时重建即可
-chrome.runtime.onInstalled.addListener(buildContextMenus)
-chrome.runtime.onStartup.addListener(buildContextMenus)
+/** 安装/更新、浏览器启动时重建一次 —— 结构随版本变，不能沿用上一版骨架 */
+const rebuildMenus = () => buildMenuSkeleton()
+chrome.runtime.onInstalled.addListener(rebuildMenus)
+chrome.runtime.onStartup.addListener(rebuildMenus)
+
+async function saveMenuState(tabId, url, items, frameId = 0) {
+  try {
+    const s = await chrome.storage.session.get(MENU_STATE_KEY)
+    const all = s[MENU_STATE_KEY] || {}
+    all[tabId] = {
+      url,
+      // 登录框可能整个在 iframe 里（网易邮箱 163 就是）：点击时必须发回那个 frame
+      frameId: Number.isInteger(frameId) ? frameId : 0,
+      items: items.map((e) => ({ p: e.p, t: e.t, u: e.u })),
+      at: Date.now(),
+    }
+    const ids = Object.keys(all)
+    if (ids.length > MENU_STATE_TABS) {
+      ids
+        .sort((x, y) => (all[x].at || 0) - (all[y].at || 0))
+        .slice(0, ids.length - MENU_STATE_TABS)
+        .forEach((id) => delete all[id])
+    }
+    await chrome.storage.session.set({ [MENU_STATE_KEY]: all })
+  } catch {
+    /* session 存储不可用：点击时会提示"菜单已过期"，不影响其它功能 */
+  }
+}
+
+/** 取第 slot 个账号 + 它所在的 frame（填充/复制要发到那个 frame 才找得到输入框） */
+async function loadMenuEntry(tabId, slot) {
+  try {
+    const s = await chrome.storage.session.get(MENU_STATE_KEY)
+    const st = (s[MENU_STATE_KEY] || {})[tabId]
+    if (!st || !Array.isArray(st.items)) return null
+    const entry = st.items[slot]
+    if (!entry) return null
+    return { ...entry, frameId: Number.isInteger(st.frameId) ? st.frameId : 0 }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * 每个标签页最近一次上报的菜单状态（内存）。
+ *
+ * 为什么必须有它：`onShown` 里一旦有 `await`，菜单往往已经弹出来了，之后的
+ * `update` + `refresh()` 不一定还能作用到这一次（各 Chrome 版本行为不一致，实测
+ * Vue/SPA 页面尤其明显：一句话之后菜单就空着）。所以正常路径做成**同步** ——
+ * content 在页面加载 / 聚焦 / 右键前主动上报，这里直接把菜单 `update` 好；
+ * `onShown` 命中内存时一个 await 都没有，紧跟 `refresh()` 就是官方推荐用法。
+ */
+const tabMenuState = new Map()
+const stripHash = (u) => String(u || '').split('#')[0]
+
+/**
+ * 同步重绘菜单。**只发起、不等待**：35 次 update 都是同一条 IPC 通道上的有序调用，
+ * 紧接着 `refresh()` 就能拿到最新模型（await 反而会把刷新推到菜单显示之后）。
+ *
+ * 骨架没就绪（正在 removeAll/create）时只记状态，等 `onMenuReady()` 补画。
+ */
+function paintMenu(state) {
+  lastPaint = state
+  if (!menuReady) return
+
+  const items = state.isLogin ? state.items || [] : []
+  const n = Math.min(items.length, MENU_MAX)
+  console.debug('[kpvault] paint', { isLogin: state.isLogin, count: items.length, n })
+
+  safeUpdate(MENU_ROOT, { visible: Boolean(state.isLogin) })
+  for (let i = 0; i < MENU_MAX; i += 1) {
+    const on = i < n
+    safeUpdate(slotId(i), on ? { title: menuTitle(items[i]), visible: true } : { visible: false })
+    for (const act of ['fill', 'user', 'pass']) {
+      safeUpdate(slotActId(i, act), { visible: on })
+    }
+  }
+  if (state.isLogin) {
+    safeUpdate(MENU_EMPTY, { visible: n === 0 })
+    const more = items.length > n
+    safeUpdate(
+      MENU_MORE,
+      more ? { visible: true, title: KP_T('bg.menuMore', { n: items.length - n }) } : { visible: false },
+    )
+  }
+}
+
+function refreshMenu() {
+  if (typeof chrome.contextMenus.refresh === 'function') {
+    try {
+      chrome.contextMenus.refresh()
+    } catch {
+      /* 只在 onShown 期间有效，外面调用会被忽略 */
+    }
+  }
+}
+
+/**
+ * 没有预热数据时现问一次（SW 刚被回收、或页面刚跳转）。
+ *
+ * 走这条路通常已经赶不上本次菜单显示，所以结果主要留给**下一次**右键；
+ * 这也正是 content 侧要主动上报（而非只靠这里）的原因。
+ *
+ * `frameId: 0` 是硬性的：不指定会广播给所有 frame，谁先响应就用谁的 ——
+ * iframe 里的 content script 常常给出"没有登录框"，于是一整页的菜单凭空消失。
+ */
+async function resolveMenuState(tabId, url) {
+  if (!tabId) return { url, isLogin: false, items: [] }
+  let isLogin = false
+  try {
+    const probe = await chrome.tabs.sendMessage(
+      tabId,
+      { scope: 'kpvault-page', action: 'probe' },
+      { frameId: 0 },
+    )
+    isLogin = Boolean(probe && probe.isLogin)
+  } catch {
+    // 页面脚本没接上（chrome://、PDF、扩展刚更新过的旧标签页）：显示菜单也点不动
+    return { url, isLogin: false, items: [] }
+  }
+  if (!isLogin) return { url, isLogin: false, items: [] }
+  const cache = await readCache()
+  const items = cache ? KP.matchEntries(cache.entries, url) : []
+  // SW 控制台留一行：排查"右键里没有 KPVault / 没有账号"时先看这里
+  console.debug('[kpvault] menu', { url, isLogin, count: items.length })
+  return { url, isLogin: true, items }
+}
+
+/** 记内存（同步生效）+ 落 session（点击时按 tabId 取回槽位对应的条目） */
+async function rememberMenuState(tabId, state) {
+  tabMenuState.set(tabId, { ...state, at: Date.now() })
+  await saveMenuState(tabId, state.url, (state.items || []).slice(0, MENU_MAX), state.frameId)
+}
+
+async function applyMenuState(info, tab) {
+  const tabId = tab?.id
+  if (!tabId) return
+  const url = stripHash(info.pageUrl || info.frameUrl || tab?.url || '')
+  const cached = tabMenuState.get(tabId)
+
+  // 快路径（绝大多数右键）：页面侧已上报过，全程同步，refresh 一定赶在菜单渲染前
+  if (cached && stripHash(cached.url) === url) {
+    paintMenu(cached)
+    refreshMenu()
+    return
+  }
+
+  // 慢路径：先藏起来 —— 绝不能把上一个页面的账号端给这一页；再去问一次
+  paintMenu({ url, isLogin: false, items: [] })
+  refreshMenu()
+
+  const state = await resolveMenuState(tabId, url)
+  await rememberMenuState(tabId, state)
+  // 这次菜单多半已经显示，重绘留给下一次右键
+  paintMenu(state)
+  refreshMenu()
+}
+
+/**
+ * `onShown` 是这套菜单的命门（Chrome 108+）。更老的 Chrome 上没有这个事件，
+ * 此时**整个右键入口保持隐藏**（骨架全是 `visible:false`）—— 宁可没有右键菜单，
+ * 也不能凭静态假设给出一份错的账号列表。绝不能直接 `chrome.contextMenus.onShown.addListener`
+ * 而不判空：那会在 SW 启动时抛 TypeError，把后面所有消息路由监听一起带崩。
+ */
+if (chrome.contextMenus.onShown) {
+  chrome.contextMenus.onShown.addListener((info, tab) => {
+    void applyMenuState(info, tab)
+  })
+}
+
+/** 标签页关掉就清掉它的槽位映射 */
+chrome.tabs.onRemoved.addListener((tabId) => {
+  void (async () => {
+    try {
+      const s = await chrome.storage.session.get(MENU_STATE_KEY)
+      const all = s[MENU_STATE_KEY] || {}
+      if (!all[tabId]) return
+      delete all[tabId]
+      await chrome.storage.session.set({ [MENU_STATE_KEY]: all })
+    } catch {
+      /* 忽略 */
+    }
+  })()
+})
 
 /**
  * 页面内轻提示。
@@ -670,54 +1015,62 @@ async function toastInPage(tabId, text, isError = false) {
 }
 
 /**
- * 菜单点击：把候选条目交给页面，由页面负责"填到哪个框、怎么填"。
+ * 菜单点击：账号已在菜单里选好，这里只把"哪一条 + 做什么"交给页面。
  *
- * 分流放在 content 里而不是这里，理由是只有页面侧看得见 DOM：
- * `editableTarget()` 要读焦点、`fillInto()` 要配对用户名框。
- * 这里只处理"连页面都没接上"和"页面明确报错"两种反馈。
+ * 页码（第几槽）到条目的映射走 session 存储 —— 内存靠不住（SW 会被回收），
+ * 而把路径塞进菜单 id 又会让 update 无法复用固定 id。
  */
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   void handleMenuClick(info, tab)
 })
 
 async function handleMenuClick(info, tab) {
-  const id = String(info.menuItemId || '')
-  const field = id === MENU_FILL_USER ? 'username' : id === MENU_FILL_PASS ? 'password' : ''
-  if (!field) return
+  const m = SLOT_RE.exec(String(info.menuItemId || ''))
+  // 根项 / 提示项没有行为；账号父项只负责展开（有子项的项 Chrome 不会触发 onClicked）
+  if (!m || !m[2]) return
 
   const tabId = tab?.id
   if (!tabId) return
 
-  // iframe 里右键时 pageUrl 是顶层页、frameUrl 是 iframe：优先顶层，匹配不到再退一步
-  const url = info.pageUrl || info.frameUrl || tab?.url || ''
-
-  const cache = await readCache()
-  if (!cache || !cache.entries) {
-    await toastInPage(tabId, KP_T('bg.noCache'), true)
+  const act = m[2]
+  const entry = await loadMenuEntry(tabId, Number(m[1]))
+  if (!entry || !entry.p) {
+    await toastInPage(tabId, KP_T('bg.menuStale'), true)
     return
   }
+  // 登录框可能在 iframe 里（上报时记下来的那个 frame），必须发回那里
+  const frameId = Number.isInteger(entry.frameId) ? entry.frameId : 0
 
-  const items = KP.matchEntries(cache.entries, url).slice(0, 20)
-  if (items.length === 0) {
-    const host = KP.pageHost(url) || KP_T('bg.currentPage')
-    await toastInPage(tabId, KP_T('bg.hostNoMatch', { host }), true)
-    return
-  }
+  const payload =
+    act === 'fill'
+      ? { path: entry.p, title: entry.t }
+      : { path: entry.p, title: entry.t, field: act === 'pass' ? 'password' : 'username' }
 
   let res = null
   try {
-    res = await chrome.tabs.sendMessage(tabId, {
-      scope: 'kpvault-page',
-      action: 'fillFromMenu',
-      payload: { items, field },
-    })
+    /**
+     * 动作名带 `menu` 前缀：扩展更新后，更新前打开的标签页里还是旧 content script，
+     * 它不认识这两个动作 → 下面的 catch → 提示"刷新这个页面"。
+     * 若沿用旧名字，旧脚本会把新语义当成旧语义执行（比如把"填入账号密码"当成只填一个框）。
+     */
+    res = await chrome.tabs.sendMessage(
+      tabId,
+      {
+        scope: 'kpvault-page',
+        action: act === 'fill' ? 'menuFill' : 'menuCopy',
+        payload,
+      },
+      // 发给"上报时发现登录框的那个 frame"：163 这类站点的登录表单整个在 iframe 里
+      { frameId },
+    )
   } catch {
-    // 页面脚本没接上（扩展重载前就打开的页面）：这是右键菜单最想补的场景，必须说清楚
     await toastInPage(tabId, KP_T('bg.scriptUnreachable'), true)
     return
   }
 
-  if (res && res.ok === false) await toastInPage(tabId, res.message || KP_T('bg.fillFailed'), true)
+  if (res && res.ok === false) {
+    await toastInPage(tabId, res.message || KP_T('bg.menuFailed'), true)
+  }
 }
 
 /* ---------------- 消息路由 ---------------- */
@@ -785,8 +1138,61 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             return
           }
           const p = msg.payload || {}
-          const id = await openUnlockWindow(tabId, p.path, p.title, p.mode)
+          const frameId = Number.isInteger(sender.frameId) ? sender.frameId : 0
+          const id = await openUnlockWindow(tabId, p.path, p.title, p.mode, p.field, frameId)
           sendResponse({ ok: true, windowId: id })
+          return
+        }
+
+        /**
+         * content 主动上报「本页是不是登录页」：右键菜单的**预热**。
+         *
+         * 只传一个布尔值（条目由 SW 自己按 URL 从缓存匹配，页面侧拿不到全库）。
+         * 收到就 `paintMenu()` —— 此刻不在 onShown 期间，改动会作用于**下一次**弹出的菜单，
+         * 于是 onShown 走同步快路径时不需要任何 await。
+         *
+         * 合并规则（v0.4.0 第二轮）：
+         *   1. **`isLogin === true` 直接覆盖**，并记住 `sender.frameId` —— 网易邮箱 163 这类
+         *      站点把整个登录表单放在 iframe 里，主 frame 一个密码框都没有；点击填充时必须
+         *      发回那个 frame 才找得到输入框。
+         *   2. **同页的 `false` 不覆盖已有的 `true`**。否则"没有登录框的那个 frame"（主 frame
+         *      或别的 iframe）会用"false + 自己的 URL"把状态冲掉 —— 症状正是
+         *      「菜单里有 KPVault，但一个账号都没有，角标却显示 2」。
+         *   3. **换页（URL 变了）一律重置**，包括重置成 false —— 否则从登录页跳到内容页后
+         *      菜单会赖着不走。
+         *   4. **匹配 URL 用 `sender.tab.url`**（就是角标 `badgeForTab` 用的那个），
+         *      不用页面自报的 `location.href`：这样菜单条数与角标永远对得上。
+         */
+        case 'menuState': {
+          const tabId = sender && sender.tab && sender.tab.id
+          if (!tabId) {
+            sendResponse({ ok: false, code: 'NO_TAB' })
+            return
+          }
+          const p = msg.payload || {}
+          const url = stripHash((sender.tab && sender.tab.url) || p.url || '')
+          const isLogin = Boolean(p.isLogin)
+          const frameId = Number.isInteger(sender.frameId) ? sender.frameId : 0
+          const prev = tabMenuState.get(tabId)
+          const samePage = Boolean(prev) && stripHash(prev.url) === url
+
+          if (!isLogin && samePage && prev.isLogin) {
+            // 同页已有"这里有登录框"的结论：这次 false 来自另一个没有登录框的 frame，忽略
+            console.debug('[kpvault] menuState ignored (keep true)', { url, frameId })
+            sendResponse({ ok: true, ignored: true })
+            return
+          }
+
+          let items = []
+          if (isLogin) {
+            const cache = await readCache()
+            items = cache ? KP.matchEntries(cache.entries, url) : []
+          }
+          const state = { url, isLogin, items, frameId: isLogin ? frameId : 0 }
+          await rememberMenuState(tabId, state)
+          paintMenu(state)
+          console.debug('[kpvault] menuState', { url, isLogin, count: items.length, frameId })
+          sendResponse({ ok: true, count: items.length })
           return
         }
 
