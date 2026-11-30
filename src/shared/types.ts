@@ -61,9 +61,9 @@ export interface UnlockResult {
   message?: string
   /** 解锁成功后顺带带回来的条目，省一次往返 */
   entries?: EntrySummary[]
-  /** KDF 体检结果（v1.1 设计的加固之一） */
+  /** KDF 体检结果（v1.1 设计的加固之一）。解锁时**不再同步返回**（那要多跑一次 KDF），改走 `vault:kdf` 推送；建库仍直接返回 */
   kdf?: { raw: string; weak: boolean }
-  /** 备份抽检发现的问题（存在即说明某个备份解不开） */
+  /** 备份抽检发现的问题（存在即说明某个备份解不开）。解锁时改走 `vault:backupAlarm` 推送 */
   backupAlarm?: BackupCheckState
 }
 
@@ -111,6 +111,13 @@ export interface WriteResult {
   entries?: EntrySummary[]
   code?: string
   message?: string
+  /**
+   * 库里**没有任何条目**的分组（已存在的空组）。
+   *
+   * `export -f csv` 只导出有内容的行，空组压根不出现，所以索引里天生看不到它们；
+   * 不把这份"空组名单"带给渲染层，用户建完分组就会以为没建成（实际库里有，只是没条目）。
+   */
+  emptyGroups?: string[]
 }
 
 /** 分组操作（新建 / 删除） */

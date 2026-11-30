@@ -88,6 +88,13 @@ export const CH = {
   pushUnlocked: 'vault:unlocked',
   /** 主进程 → 渲染进程：长任务进度（如重命名分组逐条搬运） */
   pushProgress: 'vault:progress',
+  /**
+   * 主进程 → 渲染进程：解锁后异步算出的 KDF 体检结果（仅当偏弱时推）。
+   * 为什么不在解锁返回值里：`db-info` 本身就是一次完整 KDF，会白白拖慢解锁。
+   */
+  pushKdf: 'vault:kdf',
+  /** 主进程 → 渲染进程：解锁后的备份抽检发现损坏（常驻红条） */
+  pushAlarm: 'vault:backupAlarm',
   /** 主进程 → 渲染进程：索引已变（浏览器保存、托盘操作等非本窗口发起的写入） */
   pushEntries: 'vault:entriesChanged',
   /** 主进程 → 渲染进程：外部变更 / 冲突副本状态 */

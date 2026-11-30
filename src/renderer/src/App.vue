@@ -4,6 +4,7 @@ import TopBar from './components/TopBar.vue'
 import SetupView from './views/SetupView.vue'
 import MainView from './views/MainView.vue'
 import { useGlobalKeys } from './composables/useGlobalKeys'
+import { t } from './i18n'
 import { useEntryStore } from './stores/entry'
 import { useSessionStore } from './stores/session'
 import { useSettingsStore } from './stores/settings'
@@ -24,6 +25,8 @@ let unsubscribeProgress: (() => void) | null = null
 let unsubscribeSync: (() => void) | null = null
 let unsubscribeUpdate: (() => void) | null = null
 let unsubscribeEntries: (() => void) | null = null
+let unsubscribeKdf: (() => void) | null = null
+let unsubscribeAlarm: (() => void) | null = null
 let unsubscribeWebdav: (() => void) | null = null
 
 onMounted(async () => {
@@ -44,10 +47,17 @@ onMounted(async () => {
   unsubscribeUpdate = window.api.vault.onUpdateState((s) => {
     settings.update = s
   })
+  // 解锁后异步算出的 KDF 体检 / 备份抽检结果：不挡解锁，算完了再补一条提示
+  unsubscribeKdf = window.api.vault.onKdf((kdf) => {
+    session.kdfWarning = t('session.kdfOnUnlock', { raw: kdf.raw })
+  })
+  unsubscribeAlarm = window.api.vault.onBackupAlarm((state) => {
+    session.backupAlarm = state
+  })
   // 浏览器扩展保存的条目由主进程写入，界面必须靠推送才知道
-  unsubscribeEntries = window.api.vault.onEntries((list) => {
+  unsubscribeEntries = window.api.vault.onEntries((payload) => {
     // 静默更新：新条目会直接出现在列表里。不 flash，否则自己刚写的操作会连提示两条
-    entry.setEntries(list)
+    entry.setEntries(payload.entries, payload.emptyGroups)
   })
   // WebDAV 同步状态（自动同步发生时设置页要能实时显示结果）
   unsubscribeWebdav = window.api.vault.onWebdavState((s) => {
@@ -65,6 +75,8 @@ onUnmounted(() => {
   unsubscribeSync?.()
   unsubscribeUpdate?.()
   unsubscribeEntries?.()
+  unsubscribeKdf?.()
+  unsubscribeAlarm?.()
   unsubscribeWebdav?.()
   ui.disposeToast()
 })

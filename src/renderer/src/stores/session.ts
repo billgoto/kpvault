@@ -238,7 +238,8 @@ export const useSessionStore = defineStore('session', () => {
 
   /** 锁定时必须清空内存视图，不能只盖一层遮罩（§3.2 / D5） */
   function clearLocalView(): void {
-    entry.setEntries([])
+    // 换库/锁定时连空组名单一起清，否则上一本库的空组会串到新库的侧栏里
+    entry.clearIndex()
     password.value = ''
     confirmPassword.value = ''
     unlocked.value = false

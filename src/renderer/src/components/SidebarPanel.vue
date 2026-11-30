@@ -15,6 +15,26 @@ const promptValue = computed<string>({
     if (entry.prompt) entry.prompt.value = v
   },
 })
+
+/**
+ * 侧栏分组标题右侧的「＋」：**在当前分组下新建账号密码**（预填分组）。
+ *
+ * 分组只有一层（不做子分组），所以这里不再提供"建子组"的入口 ——
+ * 要新分组就走工具条的「新建分组」。
+ */
+function newEntryIn(group: string): void {
+  entry.startNew(group === '/' ? '' : group)
+}
+
+/** 工具条「新建」：不带分组，由 store 决定默认落在第一个分组 */
+function startNewAnywhere(): void {
+  entry.startNew()
+}
+
+/** 模板里的 @click 传的是事件对象：包一层再带分组参数，直接把函数当处理器会把 PointerEvent 当分组名 */
+function addIn(group: string): void {
+  newEntryIn(group)
+}
 </script>
 
 <template>
@@ -40,7 +60,7 @@ const promptValue = computed<string>({
           ×
         </button>
       </div>
-      <button class="primary" :disabled="ui.busy" @click="entry.startNew">{{ t('sidebar.new') }}</button>
+      <button class="primary" :disabled="ui.busy" @click="startNewAnywhere">{{ t('sidebar.new') }}</button>
     </div>
 
     <div class="sidebar-tools">
@@ -70,10 +90,15 @@ const promptValue = computed<string>({
       {{ t('sidebar.notesHits', { n: entry.notesHits.length }) }}<template v-if="entry.notesTruncated">{{ t('sidebar.notesTruncated') }}</template>
     </p>
 
-    <!-- 分组输入：新建分组 / 移动条目 / 重命名分组共用 -->
+    <!-- 分组只有一层，输入框足够：新建分组 / 重命名分组 / 移动条目都手输组名 -->
     <form v-if="entry.prompt" class="prompt" @submit.prevent="entry.submitPrompt">
       <div class="prompt-title">{{ entry.promptTitle }}</div>
-      <input v-model="promptValue" :disabled="ui.busy" :placeholder="t('sidebar.groupPathPlaceholder')" autofocus />
+      <input
+        v-model="promptValue"
+        :disabled="ui.busy"
+        :placeholder="t('sidebar.groupPlaceholder')"
+        autofocus
+      />
       <p class="hint-line">{{ entry.promptHint }}</p>
       <div class="row">
         <button class="primary" type="submit" :disabled="ui.busy">
@@ -85,7 +110,7 @@ const promptValue = computed<string>({
     </form>
 
     <p v-if="ui.error" class="err side-err">{{ ui.error }}</p>
-    <p v-if="entry.filtered.length === 0" class="muted empty">
+    <p v-if="entry.groups.length === 0" class="muted empty">
       {{ entry.query || entry.notesHits ? t('sidebar.emptyFiltered') : t('sidebar.emptyNew') }}
     </p>
 
@@ -96,13 +121,8 @@ const promptValue = computed<string>({
         <span class="group-name">{{ group === '/' ? t('sidebar.rootGroup') : group }}</span>
         <span class="group-count">{{ items.length }}</span>
         <span class="group-ops" @click.stop>
-          <button
-            class="mini ghost"
-            :title="t('sidebar.newSubgroup')"
-            @click="entry.openCreateGroup(group === '/' ? '' : group)"
-          >
-            ＋
-          </button>
+          <!-- ＋ = 在当前分组下新建账号密码（预填本组），不是建分组 -->
+          <button class="mini ghost" :title="t('sidebar.newEntryInGroup')" @click="addIn(group)">＋</button>
           <button v-if="group !== '/'" class="mini ghost" :title="t('sidebar.renameGroup')" @click="entry.openRenameGroup(group)">
             ✎
           </button>
@@ -131,6 +151,11 @@ const promptValue = computed<string>({
       </div>
 
       <template v-if="!entry.isCollapsed(group)">
+        <!-- 空组也渲染出来（否则刚建完就"消失"了），给一句提示并直接引导加条目 -->
+        <p v-if="items.length === 0" class="group-empty">
+          <span class="muted">{{ t('sidebar.groupEmpty') }}</span>
+          <button class="mini ghost" @click="addIn(group)">{{ t('sidebar.addHere') }}</button>
+        </p>
         <button
           v-for="item in items"
           :key="item.path"

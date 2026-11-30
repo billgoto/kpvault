@@ -44,6 +44,13 @@ export interface VaultApi {
      * 否则应用看起来还锁着（用户会再解一次，白跑一次 KDF）。
      */
     onUnlocked(cb: (r: UnlockResult) => void): () => void
+    /**
+     * 解锁**之后**异步算出来的 KDF 体检（只在偏弱时推）。
+     * 放在解锁返回值里会让 `db-info` 挡在关键路径上 —— 那是一次完整的 KDF。
+     */
+    onKdf(cb: (kdf: { raw: string; weak: boolean }) => void): () => void
+    /** 解锁后备份抽检发现损坏时推一次（界面显示常驻红条） */
+    onBackupAlarm(cb: (state: BackupCheckState) => void): () => void
     /** 备份列表（只读目录，不需要解锁） */
     listBackups(): Promise<BackupList>
     /** 立即备份（manual，不参与自动轮转） */
@@ -154,7 +161,10 @@ export interface VaultApi {
     changeMasterPassword(req: ChangePasswordRequest): Promise<WriteResult>
     /** 订阅长任务进度；返回取消订阅函数 */
     onProgress(cb: (e: ProgressEvent) => void): () => void
-    /** 订阅"索引已变"（浏览器保存、托盘操作等本窗口之外的写入） */
-    onEntries(cb: (entries: EntrySummary[]) => void): () => void
+    /**
+     * 订阅"索引已变"（浏览器保存、托盘操作等本窗口之外的写入）。
+     * `emptyGroups` 是库里没有条目的分组（`export -f csv` 导不出它们，只能单独带）。
+     */
+    onEntries(cb: (payload: { entries: EntrySummary[]; emptyGroups?: string[] }) => void): () => void
   }
 }

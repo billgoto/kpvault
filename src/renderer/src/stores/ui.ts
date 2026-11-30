@@ -69,6 +69,14 @@ export const useUiStore = defineStore('ui', () => {
     } finally {
       progress.value = null
       if (action.value === key) action.value = null
+      /**
+       * 解锁 / 建库要把遮罩**立刻**撤掉，不等 300ms 最短停留。
+       *
+       * `usePending` 的最短停留是为了让"一闪而过"的转圈不至于像故障，
+       * 但这两个动作结束时页面会直接切走（解锁页 → 主界面），
+       * 多留的那几百毫秒就变成"输入完密码干等"，正是"解锁慢"的主观来源。
+       */
+      if (key === 'unlock' || key === 'create') pending.reset()
     }
   }
 

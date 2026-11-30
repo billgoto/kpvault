@@ -54,6 +54,11 @@ let vaultFp: { mtimeMs: number; size: number } | null = null
 const writeState = { active: false }
 /** 回收站里的条目路径（v1.34：索引里已剔掉，删除时要靠它补删副本） */
 const buried = { list: [] as string[] }
+/**
+ * 库内**没有条目**的分组（`export -f csv` 导不出来，只能由写操作自己记账）。
+ * 只在本次会话内有效；锁定不解散，重启后重新从空开始（见 IpcContext 的说明）。
+ */
+const emptyGroups = { list: new Set<string>() }
 let syncWatcher: SyncWatcher | null = null
 /** 库的本地化根组名，用于把 merge 输出里的绝对路径剥成相对路径 */
 let rootName = ''
@@ -332,6 +337,7 @@ app.whenReady().then(async () => {
     },
     throttle,
     buried,
+    emptyGroups,
     backupDir: join(app.getPath('userData'), 'backups'),
     backupCheckFile: join(app.getPath('userData'), 'backup-check.json'),
     getFp: () => vaultFp,

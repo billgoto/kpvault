@@ -6,7 +6,7 @@ import type {
   AppSettings, BrowserBridgeState, ChangePasswordRequest, CliStatus, CsvExportResult, CsvImportPreview,
   CsvImportResult, CreateRequest, EntrySummary, GroupRequest, MoveRequest, NewEntry, EntryPatch, MergeReport,
   ProgressEvent, RenameGroupRequest, SearchResult, SessionState, SettingsPatch, SyncState, UnlockResult, UpdateState,
-  VaultTarget, WebDavPatch, WebDavSettings,
+  VaultTarget, WebDavPatch, WebDavSettings, WriteResult,
 } from '../../shared/types'
 import type { ConfigStore } from '../config/store'
 import { fixedVaultPath as resolveFixedVaultPath, resolveVaultSource, vaultKeepDir } from '../config/paths'
@@ -51,6 +51,16 @@ export interface IpcContext {
    * 删除动作要靠它把回收站副本也删掉 —— 库启用回收站时第一次 `rm` 只是"移进去"。
    */
   buried: { list: string[] }
+  /**
+   * 库里**没有条目**的分组（相对根组的路径，如 `Work/邮箱`）。
+   *
+   * 索引靠 `export -f csv` 建，空组不在导出里，所以只能单独记一份：
+   * 新建分组 / 移动条目（目标组可能还是空的）/ 重命名分组 都往里加，
+   * 每次重建索引时与该索引里的分组求差集（有内容的组自动从名单里消失）。
+   * 只在本次会话内有效 —— 重启后空组回到"不可见"，与 KeePassXC GUI 之外的
+   * 其它工具看到的现象一致，不会因为这份名单凭空造出用户删掉的分组。
+   */
+  emptyGroups: { list: Set<string> }
   /** 备份目录（userData/backups） */
   backupDir: string
   /** 抽检状态文件（userData/backup-check.json） */
@@ -158,6 +168,12 @@ export function registerIpc(ctx: IpcContext): void {
     ctx.setEntries(idx.entries)
     ctx.setRootName(idx.rootName)
     ctx.buried.list = idx.buried
+    // 已经出现条目的分组、或已经不存在的（被别处删掉的）分组，都要从空组名单里退休。
+    // 判"还在"用写操作前就拿到的 knownGroups 不合适 —— 那里只看索引；这里只留差集更稳：
+    // 名单里的组不会因为我们无法枚举库内空组而误删，但显式删除时会走 deleteEmptyGroups。
+    for (const g of [...ctx.emptyGroups.list]) {
+      if (idx.entries.some((e) => e.group === g || e.group.startsWith(`${g}/`))) ctx.emptyGroups.list.delete(g)
+    }
     markFresh()
     // 诊断（v1.58）：打包版没有控制台，落盘一份才能远程排查"索引为什么是空的"。
     // 只记统计与退出码，**不记 CSV 内容**（那是明文密码）。
@@ -270,25 +286,29 @@ export function registerIpc(ctx: IpcContext): void {
 
   /**
    * 所有写操作的统一入口。
-   * 除了原来的三道闸，这里还负责：写期间置位 writeState（让同步监视忽略自己的文件变化），
-   * 写成功后刷新 known 哈希。
+   * 除了原来的三道闸，这里还负责：写期间置位 writeState（让同步监视忽略自己的文件变化）、
+   * 写成功后刷新 known 哈希、把「库内空分组」一并回给调用方。
+   *
+   * `emptyGroups` 必须在 `applyIndex` 之后算 —— 那里刚把"已经有条目的组"从名单里剔除。
    */
   const runWrite = async (
     secret: Buffer,
     action: () => Promise<unknown>,
-  ): Promise<{ ok: true; entries: EntrySummary[] } | { ok: false; code: string; message: string }> => {
+  ): Promise<WriteResult> => {
     ctx.writeState.active = true
     try {
       const r = await runWriteInner(secret, action)
       if (r.ok) {
         ctx.sync?.markSelfWrite()
+        const emptyGroups = [...ctx.emptyGroups.list].sort()
         // 推给渲染进程：浏览器扩展/托盘等"本窗口之外"的写入，界面不会自动知道
-        safeSend(CH.pushEntries, r.entries)
+        safeSend(CH.pushEntries, { entries: r.entries, emptyGroups })
 
         // 写库成功后把主库推到 WebDAV。**不 await**：网盘慢或挂掉都不能拖住写操作，
         // 失败只体现在同步状态里，本地写入已经完成且有写前备份。
         const w = ctx.config.get().webdav
         if (w.enabled && w.autoUpload) void runDavSync('push')
+        return { ...r, emptyGroups }
       }
       return r
     } finally {
@@ -487,10 +507,15 @@ export function registerIpc(ctx: IpcContext): void {
     // 建完立刻解锁，省一次输密码
     const secret = Buffer.from(req.password, 'utf8')
     try {
-      const kdf = await checkKdf(cli.path, target, secret).catch(() => undefined)
       // 与 unlockWithPassword 同一顺序：先建索引、再标记已解锁（见那里的说明）
       const idx = await applyIndex(cli.path, target, secret)
       ctx.session.set(secret, target)
+      /**
+       * 建库时**必须**同步查一次 KDF：CLI 只能建 AES-KDF 库，强度一定偏弱，
+       * 这条提示是新库唯一的"以后记得换 Argon2id"告知，不能丢。
+       * 代价可接受 —— 建库本身已经跑了 2–3 秒的 db-create。
+       */
+      const kdf = await checkKdf(cli.path, target, secret).catch(() => undefined)
       return { ok: true, entries: idx.entries, kdf }
     } catch {
       secret.fill(0)
@@ -527,8 +552,6 @@ export function registerIpc(ctx: IpcContext): void {
 
     const secret = Buffer.from(password, 'utf8')
     try {
-      const kdf = await checkKdf(cli.path, cfg.vaultPath, secret).catch(() => undefined)
-
       /**
        * 顺序很重要（v1.55）：**先重建索引，再标记会话已解锁**。
        *
@@ -546,21 +569,41 @@ export function registerIpc(ctx: IpcContext): void {
       ctx.throttle.failures = 0
       ctx.throttle.until = 0
 
-      // 备份抽检：7 天一次（§8.6 加固 3）。代价是一次解密，因此必须先判到期。
-      // 失败不阻断解锁——但要带回去让 UI 常驻提示。
-      await checkOneBackup({
-        backupDir: ctx.backupDir,
-        stateFile: ctx.backupCheckFile,
-        verify: (p) => verifyBackupFile(cli.path!, secret, p),
-        // 改过主密码就别再验旧密码时期生成的备份，否则误报「备份已损坏」
-        sinceMs: cfg.vaultPasswordChangedAt,
-      }).catch(() => null)
-      const checkState = readCheckState(ctx.backupCheckFile)
-      const backupAlarm = checkState && !checkState.ok ? checkState : undefined
-
-      const result: UnlockResult = { ok: true, entries, kdf, ...(backupAlarm ? { backupAlarm } : {}) }
+      const result: UnlockResult = { ok: true, entries }
       // 只在"别人替我解开"时才推：渲染进程自己发起的解锁已经从返回值拿到了同样的东西
       if (notifyRenderer) safeSend(CH.pushUnlocked, result)
+
+      /**
+       * **解锁之后**才做这两件"不影响能不能用"的事（v0.4.2 加速）。
+       *
+       * 以前它们是 `await` 在解锁路径里的，各跑一次 CLI：
+       *   - `db-info`（`checkKdf`）只是为了显示"KDF 偏弱"提示；
+       *   - 备份抽检平均 7 天才有一次机会真的去解密（`isCheckDue` 不过就 return null）。
+       * 每次 CLI 都是一次完整的 KDF，实测这条路径 +1.2s 左右，占解锁耗时的三分之一。
+       *
+       * 现在顺序调成：先把结果交给界面（`runAction` 结束、解锁页收起），
+       * 再用**同样那段密钥**（`session.set` 之后就归会话所有，必须等两件事跑完再零化）
+       * 补做检查，KDF 结论通过 `pushKdf` 追一条提示到界面。
+       */
+      const dbPath = cfg.vaultPath
+      const cliPath = cli.path
+      void (async () => {
+        const kdf = await checkKdf(cliPath, dbPath, secret).catch(() => undefined)
+        if (kdf?.weak) safeSend(CH.pushKdf, kdf)
+
+        // 备份抽检：7 天一次（§8.6 加固 3）。代价是一次解密，因此必须先判到期。
+        // 失败不阻断解锁 —— 但要带回去让 UI 常驻提示。
+        await checkOneBackup({
+          backupDir: ctx.backupDir,
+          stateFile: ctx.backupCheckFile,
+          verify: (p) => verifyBackupFile(cliPath, secret, p),
+          // 改过主密码就别再验旧密码时期生成的备份，否则误报「备份已损坏」
+          sinceMs: cfg.vaultPasswordChangedAt,
+        }).catch(() => null)
+        const checkState = readCheckState(ctx.backupCheckFile)
+        if (checkState && !checkState.ok) safeSend(CH.pushAlarm, checkState)
+      })()
+
       return result
     } catch (err) {
       secret.fill(0)
@@ -691,7 +734,20 @@ export function registerIpc(ctx: IpcContext): void {
     const dbPath = ctx.config.get().vaultPath
     if (!dbPath) return { ok: false, code: 'VAULT_NOT_FOUND', message: errorMessage('VAULT_NOT_FOUND') }
 
-    const r = await withSecret((secret) => runWrite(secret, () => createGroup(cli.path!, dbPath, secret, req.groupPath, knownGroups())))
+    /**
+     * `createGroup` 会把 `X/Y` 的每一级都建出来（`ensureGroup`），所以这里把每一级都登记成空组。
+     * 其中"本来就有条目"的那几级会在 `applyIndex` 里被差集剔除，剩下来的才是真正的空组。
+     */
+    const r = await withSecret((secret) =>
+      runWrite(secret, async () => {
+        const g = await createGroup(cli.path!, dbPath, secret, req.groupPath, knownGroups())
+        let acc = ''
+        for (const part of g.split('/').filter(Boolean)) {
+          acc = acc ? `${acc}/${part}` : part
+          ctx.emptyGroups.list.add(acc)
+        }
+      }),
+    )
     if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: t('common.locked') }
     return r
   })
@@ -707,8 +763,8 @@ export function registerIpc(ctx: IpcContext): void {
     cliPath: string,
     dbPath: string,
     groupPath: string,
-    fallback: { ok: true; entries: EntrySummary[] },
-  ): Promise<{ ok: true; entries: EntrySummary[] } | { ok: false; code: string; message: string }> => {
+    fallback: WriteResult,
+  ): Promise<WriteResult> => {
     const prefix = `/${groupPath}/`
     const hit = ctx.buried.list.find((p) => p.includes(prefix))
     if (!hit) return fallback
@@ -734,6 +790,12 @@ export function registerIpc(ctx: IpcContext): void {
     if (isLocked(first)) return { ok: false, code: 'SESSION_LOCKED', message: t('common.locked') }
     if (!first.ok) return first
 
+    // 删掉的组（含子组）要从空组名单里退休，否则界面上会留一个已经不存在、点开还是空的分组
+    const gone = req.groupPath.replace(/^\/+|\/+$/g, '')
+    for (const g of [...ctx.emptyGroups.list]) {
+      if (g === gone || g.startsWith(`${gone}/`)) ctx.emptyGroups.list.delete(g)
+    }
+
     // 整组被移进「回收站/原组路径」：从 buried 里找出它，用 rmdir 一次性删掉（含子组）。
     return purgeBuriedGroup(cli.path, dbPath, req.groupPath, first)
   })
@@ -744,8 +806,18 @@ export function registerIpc(ctx: IpcContext): void {
     const dbPath = ctx.config.get().vaultPath
     if (!dbPath) return { ok: false, code: 'VAULT_NOT_FOUND', message: errorMessage('VAULT_NOT_FOUND') }
 
+    // 目标组可能还不存在（moveEntry 会先 ensureGroup），登记成候选空组：
+    // 移过去之后它有内容了，applyIndex 会把它从名单里剔除；目标组是根组时不用登记
     const r = await withSecret((secret) =>
-      runWrite(secret, () => moveEntry(cli.path!, dbPath, secret, req.entryPath, req.targetGroup, knownGroups())),
+      runWrite(secret, async () => {
+        const to = await moveEntry(cli.path!, dbPath, secret, req.entryPath, req.targetGroup, knownGroups())
+        const g = to.split('/').slice(0, -1).join('/')
+        let acc = ''
+        for (const part of g.split('/').filter(Boolean)) {
+          acc = acc ? `${acc}/${part}` : part
+          ctx.emptyGroups.list.add(acc)
+        }
+      }),
     )
     if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: t('common.locked') }
     return r
@@ -764,9 +836,19 @@ export function registerIpc(ctx: IpcContext): void {
     }
 
     const r = await withSecret((secret) =>
-      runWrite(secret, () =>
-        renameGroup(cli.path!, dbPath, secret, req.fromGroup, req.toGroup, ctx.getEntries(), knownGroups(), push),
-      ),
+      runWrite(secret, () => {
+        // 旧组的空组登记整体退休，新组若本来就是空的由 renameGroup 的结果补登记
+        const gone = req.fromGroup.replace(/^\/+|\/+$/g, '')
+        for (const g of [...ctx.emptyGroups.list]) {
+          if (g === gone || g.startsWith(`${gone}/`)) ctx.emptyGroups.list.delete(g)
+        }
+        return renameGroup(cli.path!, dbPath, secret, req.fromGroup, req.toGroup, ctx.getEntries(), knownGroups(), push).then(
+          (result) => {
+            for (const g of result.emptyGroups) ctx.emptyGroups.list.add(g)
+            return result
+          },
+        )
+      }),
     )
     if (isLocked(r)) return { ok: false, code: 'SESSION_LOCKED', message: t('common.locked') }
     if (!r.ok) return r
@@ -1067,7 +1149,7 @@ export function registerIpc(ctx: IpcContext): void {
     }
 
     ctx.sync?.markSelfWrite()
-    safeSend(CH.pushEntries, ctx.getEntries())
+    safeSend(CH.pushEntries, { entries: ctx.getEntries(), emptyGroups: [...ctx.emptyGroups.list].sort() })
   }
 
   const davSyncer = new RemoteSyncer(

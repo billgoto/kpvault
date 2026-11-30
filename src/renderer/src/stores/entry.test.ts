@@ -81,3 +81,51 @@ describe('分组折叠', () => {
     expect(store.isCollapsed('work')).toBe(false)
   })
 })
+
+/**
+ * 空分组：`export -f csv` 导不出没有条目的组，索引里天生看不到它们。
+ * 主进程单独给一份名单，否则"新建分组"建完就消失（用户会以为没建成）。
+ */
+describe('空分组', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+  })
+
+  it('名单里的空组会出现在 groups 里，且计数为 0', () => {
+    const store = useEntryStore()
+    store.setEntries(SAMPLE, ['新建组', 'Work/空子组'])
+    const names = store.groups.map(([g]) => g)
+    expect(names).toContain('新建组')
+    expect(names).toContain('Work/空子组')
+    expect(store.groups.find(([g]) => g === '新建组')?.[1]).toEqual([])
+  })
+
+  it('空组不参与折叠（收起它等于让分组凭空消失）', () => {
+    const store = useEntryStore()
+    store.setEntries(SAMPLE, ['新建组'])
+    store.toggleGroup('新建组')
+    expect(store.isCollapsed('新建组')).toBe(false)
+  })
+
+  it('下拉候选 = 有条目的组 + 空组，不含空串（分组只做一层，没有"不分组"这一项）', () => {
+    const store = useEntryStore()
+    store.setEntries(SAMPLE, ['新建组'])
+    expect(store.groupNames).toEqual(['mail', 'work', '新建组'])
+    expect(store.groupNames).not.toContain('')
+  })
+
+  it('setEntries 不传名单时沿用旧值（只有建索引那趟才是权威答案）', () => {
+    const store = useEntryStore()
+    store.setEntries(SAMPLE, ['新建组'])
+    store.setEntries(SAMPLE)
+    expect(store.emptyGroups).toEqual(['新建组'])
+  })
+
+  it('clearIndex 同时清掉名单（换库时不能串到新库）', () => {
+    const store = useEntryStore()
+    store.setEntries(SAMPLE, ['新建组'])
+    store.clearIndex()
+    expect(store.entries).toEqual([])
+    expect(store.emptyGroups).toEqual([])
+  })
+})

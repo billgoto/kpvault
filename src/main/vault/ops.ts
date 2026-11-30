@@ -383,6 +383,8 @@ export interface RenameGroupResult {
   from: string
   to: string
   moved: number
+  /** 目标组里**没有条目**的子组路径（含未搬入条目的中间层）—— 供界面记住空组，否则它们不可见 */
+  emptyGroups: string[]
 }
 
 /**
@@ -414,7 +416,7 @@ export async function renameGroup(
 
   if (!from) throw new VaultError('INVALID_ARGUMENT', t('opsMsg.noRootRename'))
   if (!to) throw new VaultError('INVALID_ARGUMENT', t('opsMsg.newGroupEmpty'))
-  if (from === to) return { from, to, moved: 0 }
+  if (from === to) return { from, to, moved: 0, emptyGroups: [] }
   if (to.startsWith(`${from}/`)) {
     throw new VaultError('INVALID_ARGUMENT', t('opsMsg.intoOwnChild'))
   }
@@ -468,7 +470,9 @@ export async function renameGroup(
   const del = await runCli(cliPath, ['rmdir', dbPath, from], { stdin: [secret], timeoutMs: 30_000 })
   if (del.code !== 0) fail(del)
 
-  return { from, to, moved: total }
+  // 目标组若一条条目都没搬进去（旧组本来就是空的），它现在是个空组 —— 索引里看不到，
+  // 必须交给调用方登记，否则界面上"改名成功了但哪都没有这个组"。
+  return { from, to, moved: total, emptyGroups: total === 0 ? [to] : [] }
 }
 
 export { errorMessage }

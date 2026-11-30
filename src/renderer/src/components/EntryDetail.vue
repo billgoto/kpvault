@@ -54,6 +54,19 @@ function groupOf(path: string): string {
 
 const groupLabel = computed(() => groupOf(cur.value.path))
 const formGroupLabel = computed(() => entry.form.group.split('/').filter(Boolean).join(' / ') || t('detail.rootGroup'))
+
+/**
+ * 表单里的分组下拉：只列已有分组（分组只有一层，没有根组这一档、也不再从这儿建分组）。
+ * 现有值不在列表里时补一个选项，避免用户一进编辑页就被悄悄改成第一个分组。
+ */
+const groupOptions = computed(() => entry.groupNames)
+
+const groupSelect = computed<string>({
+  get: () => entry.form.group,
+  set: (v) => {
+    entry.form.group = v
+  },
+})
 </script>
 
 <template>
@@ -133,14 +146,16 @@ const formGroupLabel = computed(() => entry.form.group.split('/').filter(Boolean
       <span v-if="entry.mode === 'edit'" class="entry-group">{{ formGroupLabel }}</span>
     </header>
 
-    <div v-if="entry.mode === 'new'" class="form-field">
+    <!-- 分组：一层，只有已有分组可选（新分组在侧栏「新建分组」里建） -->
+    <div class="form-field">
       <label for="ef-group">{{ t('detail.group') }}</label>
-      <input
-        id="ef-group"
-        v-model="entry.form.group"
-        :disabled="ui.busy"
-        :placeholder="t('detail.groupPlaceholder')"
-      />
+      <select id="ef-group" v-model="groupSelect" :disabled="ui.busy">
+        <!-- 当前值不在已有列表里（如分组刚被删/是空组却没记进名单）时补一项，防止静默改到别的组 -->
+        <option v-if="entry.form.group && !groupOptions.includes(entry.form.group)" :value="entry.form.group">
+          {{ entry.form.group }}
+        </option>
+        <option v-for="g in groupOptions" :key="g" :value="g">{{ g }}</option>
+      </select>
     </div>
 
     <div class="form-field">

@@ -570,6 +570,22 @@ button.mini {
   opacity: 0.65;
 }
 
+/* 空分组占位：分组有了但还没条目，给一句提示 + 就地加一条，别让用户以为东西丢了 */
+.group-empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 4px;
+  padding: 4px 10px;
+  font-size: 11px;
+}
+
+.group-empty .mini {
+  margin: 0;
+  padding: 2px 6px;
+  font-size: 11px;
+}
+
 .item {
   position: relative; /* 供 loading 转圈定位 */
   display: flex;
@@ -609,8 +625,12 @@ button.mini {
   padding: 24px;
 }
 
+/*
+ * 卡片宽度：跟着内容区走，不再钉死 560px —— 那会让新建/编辑/查看页右侧空出一大块。
+ * `min(100%, 920px)` 的意思：窄窗口铺满，宽屏下限制在一屏能舒服读完的宽度（正文不宜过长）。
+ */
 .card {
-  max-width: 560px;
+  max-width: min(100%, 920px);
 }
 
 /* ---------- 耗时反馈（§10.5.6） ---------- */
@@ -762,6 +782,22 @@ button.mini {
   margin-bottom: 6px;
 }
 
+/* 分组选择用原生下拉：与 .prompt input 同宽同高，深色底靠 color-scheme 兜住选项列表 */
+.prompt select {
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  background: #0e1015;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 9px;
+  font-size: 13px;
+}
+
+.prompt select + input {
+  margin-top: 6px;
+}
+
 .prompt .row {
   margin-top: 8px;
   gap: 8px;
@@ -894,10 +930,13 @@ button.mini {
   --setting-gap: 14px;
 }
 
-/* 内容限宽，超宽窗口下说明文字不会拉成一整行；背景仍由 .backup-panel 铺满全屏 */
+/*
+ * 内容限宽，超宽窗口下说明文字不会拉成一整行；背景仍由 .backup-panel 铺满全屏。
+ * 原来是固定 720px，宽屏下右侧会空出一大片 —— 改成"铺满可用宽度，最多 960px"。
+ */
 .settings-panel > .backup-head,
 .settings-panel > .settings-group {
-  max-width: 720px;
+  max-width: min(100%, 960px);
 }
 
 .settings-panel > .backup-head h2 {
@@ -998,13 +1037,17 @@ button.mini {
   white-space: nowrap;
 }
 
-/* 输入框 / 下拉框 / 令牌行统一占满控件列，并限制最长宽度 */
+/*
+ * 输入框 / 下拉框 / 令牌行占满控件列。
+ * 原来卡了 420px，配合栅格后右半边永远空着；改成一个随窗口走的宽上限，
+ * 窄窗口仍是 100%，宽屏下也不会长到一行字要横着读。
+ */
 .setting > input,
 .setting > select,
 .setting > .token-row {
   justify-self: start;
   width: 100%;
-  max-width: 420px;
+  max-width: min(100%, 560px);
   min-width: 0;
 }
 
@@ -1020,11 +1063,11 @@ button.mini {
   margin: 0;
 }
 
-/* 说明文字与按钮组收在与表单相同的宽度内，不再横跨整屏 */
+/* 说明文字与按钮组收在与表单相同的宽度内（标签列 + 控件列），不再横跨整屏 */
 .settings-group > .hint-line,
 .settings-group > .warn,
 .settings-group > .row {
-  max-width: calc(var(--setting-label) + var(--setting-gap) + 420px);
+  max-width: calc(var(--setting-label) + var(--setting-gap) + 560px);
 }
 
 .settings-group > .row {
@@ -1044,7 +1087,7 @@ button.mini {
 /* 改主密码的内联表单：与设置页其它控件同宽，收起时不占位置 */
 .pw-change {
   width: 100%;
-  max-width: calc(var(--setting-label) + var(--setting-gap) + 420px);
+  max-width: calc(var(--setting-label) + var(--setting-gap) + 560px);
   padding: 14px;
   background: var(--panel);
   border: 1px solid var(--border);
@@ -1184,7 +1227,7 @@ button.mini {
 
 /* 明文警告：不只是一行小字，给一条可感知的底色边框，避免用户扫一眼就点了导出 */
 .export-warn {
-  max-width: 720px;
+  max-width: min(100%, 960px);
   margin: 12px 0 0;
   padding: 8px 12px;
   line-height: 1.7;
@@ -1503,11 +1546,33 @@ dd {
   opacity: 0.75;
 }
 
-/* 所有控件同高 36px：输入框、带眼睛按钮的密码框、文本域首行都对齐 */
-.form-field input {
+/* 所有控件同高 36px：输入框、下拉框、带眼睛按钮的密码框、文本域首行都对齐 */
+.form-field input,
+.form-field select {
   height: 36px;
   padding: 0 11px;
   font-size: 13px;
+}
+
+/* 下拉框跟随深色主题（:root 已有 color-scheme: dark，这里只统一边框与底色） */
+.form-field select {
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  background: #0e1015;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.form-field select:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(79, 140, 255, 0.13);
+}
+
+/* 选了「新建分组…」后才出现的自由输入框 */
+.form-field select + input {
+  margin-top: 2px;
 }
 
 .form-field input,
@@ -1515,11 +1580,15 @@ dd {
   border-radius: 8px;
 }
 
+/*
+ * 备注框：卡片变宽后如果还是 92px，会变成一条又宽又扁的横条。
+ * 按行高给 5 行起，并允许用户继续往下拖。
+ */
 .form-field textarea {
-  min-height: 92px;
+  min-height: 132px;
   padding: 9px 11px;
   font-size: 13px;
-  line-height: 1.6;
+  line-height: 1.7;
   resize: vertical;
 }
 

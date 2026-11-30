@@ -17,6 +17,11 @@ export interface PromptState {
   fromGroup?: string
   title: string
   hint: string
+  /**
+   * 是否显示「新建子组」开关。移动条目的目标是已有分组，默认不显示；
+   * 新建 / 重命名分组时才有意义（改名本来就允许改成新名字）。
+   */
+  allowCreate?: boolean
 }
 
 /**
@@ -31,6 +36,13 @@ export const useEntryStore = defineStore('entry', () => {
 
   // ---- 索引 ----
   const entries = ref<EntrySummary[]>([])
+  /**
+   * 库里**没有任何条目**的分组（主进程给的名单）。
+   *
+   * 索引是 `export -f csv` 的产物，空组根本不在里面 —— 不单独记一份，
+   * 用户建完分组就会看到"什么都没发生"（实际库里有，只是没条目）。
+   */
+  const emptyGroups = ref<string[]>([])
 
   // ---- 条目视图状态 ----
   const mode = ref<EntryMode>('view')
@@ -93,17 +105,36 @@ export const useEntryStore = defineStore('entry', () => {
       if (!map.has(key)) map.set(key, [])
       map.get(key)!.push(e)
     }
+    // 空组补进来（有内容的组已经在上面的循环里出现了，不会重复）
+    for (const g of emptyGroups.value) if (g && !map.has(g)) map.set(g, [])
     return [...map.entries()].sort(([a], [b]) => a.localeCompare(b))
   })
 
-  const groupNames = computed(() => [...new Set(normalEntries.value.map((e) => e.group).filter(Boolean))].sort())
+  /**
+   * 可选的现有分组（供下拉框用）：索引里出现的组 + 空组。
+   *
+   * **分组只做一层**，所以这里不再补各级父组；`''`（不分组）也不在这里，
+   * 由调用方决定要不要那一项 —— 新建/编辑条目时不需要它。
+   */
+  const groupNames = computed(() => {
+    const set = new Set<string>()
+    for (const e of normalEntries.value) if (e.group) set.add(e.group)
+    for (const g of emptyGroups.value) if (g) set.add(g)
+    return [...set].sort()
+  })
 
   /** 是否处于筛选状态（标题搜索或备注命中）。筛选时强制展开，否则命中被折叠起来看不见 */
   const isFiltering = computed(() => query.value.trim() !== '' || notesHits.value !== null)
 
-  /** 当前分组是否收起了 */
+  /**
+   * 当前分组是否收起了。
+   *
+   * 空组（没有条目）单独照顾：收起它时列表会整个消失，界面上看不出"这里还有个组"。
+   * 所以空组默认不参与"收起"，只有「全收起」显式要求时才收。
+   */
   function isCollapsed(group: string): boolean {
     if (isFiltering.value) return false // 筛选时无视折叠状态
+    if ((groups.value.find(([g]) => g === group)?.[1].length ?? 0) === 0) return false
     return Boolean(collapsed.value[group])
   }
 
@@ -138,8 +169,21 @@ export const useEntryStore = defineStore('entry', () => {
   const promptTitle = computed(() => prompt.value?.title ?? '')
   const promptHint = computed(() => prompt.value?.hint ?? '')
 
-  function setEntries(list: EntrySummary[]): void {
+  /**
+   * 写入结果的落点：条目列表 + 空组名单一起换。
+   *
+   * `emptyGroups` 缺省时**沿用旧值**而不是清空 —— 只有建索引那一趟（解锁/恢复/合并）
+   * 才是权威答案，其余调用点漏传不该把名单打回空。
+   */
+  function setEntries(list: EntrySummary[], emptyGroupsNext?: string[]): void {
     entries.value = list
+    if (emptyGroupsNext) emptyGroups.value = emptyGroupsNext
+  }
+
+  /** 解锁 / 换库时清空，避免上一本库的空组名单串到新库 */
+  function clearIndex(): void {
+    entries.value = []
+    emptyGroups.value = []
   }
 
   function resetView(): void {
@@ -174,16 +218,31 @@ export const useEntryStore = defineStore('entry', () => {
     }
   }
 
-  function startNew(): void {
+  /**
+   * 新建条目。
+   * `group` 传了就预填到该分组 —— 侧栏每个分组标题右侧的「＋」走的就是这条路，
+   * 语义是「在当前分组下新建账号密码」，而不是新建分组。
+   */
+  function startNew(group?: string): void {
     selectToken += 1 // 作废进行中的读取
     resetView()
     mode.value = 'new'
-    form.value = { group: groupNames.value[0] ?? '', title: '', username: '', password: '', url: '', notes: '' }
+    form.value = {
+      // 不带分组时默认第一个分组；库里还没有任何分组就留空（不分组）
+      group: group ?? groupNames.value[0] ?? '',
+      title: '',
+      username: '',
+      password: '',
+      url: '',
+      notes: '',
+    }
+    if (group) expandGroup(group)
   }
 
   function startEdit(): void {
     if (!detail.value) return
     mode.value = 'edit'
+    // 编辑态也允许换分组：form.group 与原来不同时，保存走「移动」而不是 `edit`（见 saveEntry）
     form.value = {
       group: detail.value.path.includes('/') ? detail.value.path.split('/').slice(0, -1).join('/') : '',
       title: detail.value.title,
@@ -192,6 +251,11 @@ export const useEntryStore = defineStore('entry', () => {
       url: detail.value.url,
       notes: detail.value.notes,
     }
+  }
+
+  /** 取写入结果里的空组名单；没给就沿用当前值 */
+  function applyWrite(r: { entries?: EntrySummary[]; emptyGroups?: string[] }): void {
+    if (r.entries) setEntries(r.entries, r.emptyGroups)
   }
 
   async function saveEntry(): Promise<void> {
@@ -206,14 +270,20 @@ export const useEntryStore = defineStore('entry', () => {
             ui.error = r.message ?? t('entry.saveFailed')
             return
           }
-          entries.value = r.entries ?? entries.value
+          applyWrite(r)
           // 新建的条目落在可能收起的分组里，不收起来用户会以为"没保存成功"
-          expandGroup(form.value.group)
+          const target = form.value.group
+          if (target) expandGroup(target)
           resetView()
           ui.flash(t('entry.created'))
         })
       } else if (mode.value === 'edit' && detail.value) {
         const cur = detail.value
+        const pathGroup = cur.path.includes('/') ? cur.path.split('/').slice(0, -1).join('/') : ''
+        /** 编辑态换了分组 → 保存分两步：先改字段（CLI 的 edit 不能改路径），再 mv 过去 */
+        const targetGroup = form.value.group.trim().replace(/^\/+|\/+$/g, '')
+        const moved = targetGroup !== pathGroup
+
         const patch: Record<string, string> = {}
         if (form.value.username !== detail.value.username) patch.username = form.value.username
         if (form.value.url !== detail.value.url) patch.url = form.value.url
@@ -221,23 +291,39 @@ export const useEntryStore = defineStore('entry', () => {
         if (form.value.title !== detail.value.title) patch.title = form.value.title
         if (form.value.password !== '') patch.password = form.value.password
 
-        if (Object.keys(patch).length === 0) {
+        if (Object.keys(patch).length === 0 && !moved) {
           mode.value = 'view'
           return
         }
         await ui.runAction('save', t('entry.editProgress'), async () => {
-          const r = await window.api.vault.edit(cur.path, patch)
-          if (!r.ok) {
-            ui.error = r.message ?? t('entry.saveFailed')
-            return
+          // 两步共用一个 label，但只算一次写：先 edit 改字段、再 mv 换组（各是一次 CLI 解密）
+          if (Object.keys(patch).length > 0) {
+            const r = await window.api.vault.edit(cur.path, patch)
+            if (!r.ok) {
+              ui.error = r.message ?? t('entry.saveFailed')
+              return
+            }
+            applyWrite(r)
           }
-          entries.value = r.entries ?? entries.value
-          const keep = cur.path
+          if (moved) {
+            // 改名后路径已经变了（末段是新标题），mv 的入参要用新路径
+            const newTitle = patch.title ?? cur.title
+            const fromPath = pathGroup ? `${pathGroup}/${newTitle}` : newTitle
+            const r = await window.api.vault.moveEntry({ entryPath: fromPath, targetGroup })
+            if (!r.ok) {
+              ui.error = r.message ?? t('entry.saveFailed')
+              applyWrite(r)
+              return
+            }
+            applyWrite(r)
+            if (targetGroup) expandGroup(targetGroup)
+          }
           const keepTitle = form.value.title
           resetView()
-          const again = entries.value.find((x) => x.path === keep || x.title === keepTitle)
+          const again = entries.value.find((x) => x.path === (moved ? (targetGroup ? `${targetGroup}/${keepTitle}` : keepTitle) : cur.path))
+            ?? entries.value.find((x) => x.title === keepTitle)
           if (again) await selectEntry(again)
-          ui.flash(t('entry.saved'))
+          ui.flash(moved ? t('entry.moved') : t('entry.saved'))
         })
       }
     } catch (err) {
@@ -295,7 +381,7 @@ export const useEntryStore = defineStore('entry', () => {
           ui.error = r.message ?? t('entry.deleteFailed')
           return
         }
-        entries.value = r.entries ?? entries.value
+        applyWrite(r)
         resetView()
         ui.flash(t('entry.deleted'))
       })
@@ -335,11 +421,14 @@ export const useEntryStore = defineStore('entry', () => {
     notesTruncated.value = false
   }
 
-  function openCreateGroup(parent?: string): void {
-    const base = parent && parent !== '/' ? `${parent}/` : ''
+  /**
+   * 新建分组。分组只做一层，不需要父组参数 —— 参数留着只是为了调用点签名统一
+   * （全局快捷键 `Ctrl+Shift+N` 与侧栏工具条都是无参调用）。
+   */
+  function openCreateGroup(): void {
     prompt.value = {
       mode: 'createGroup',
-      value: base,
+      value: '',
       title: t('entry.promptNewGroup'),
       hint: t('entry.promptNewGroupHint'),
     }
@@ -363,7 +452,9 @@ export const useEntryStore = defineStore('entry', () => {
       value: group,
       entryPath: entry.path,
       title: t('entry.promptMove', { title: entry.title }),
+      // 「新建子组」只在建分组时出现：移动条目的目标是已有分组，从列表里选更不容易打错
       hint: t('entry.promptMoveHint'),
+      allowCreate: false,
     }
   }
 
@@ -383,11 +474,12 @@ export const useEntryStore = defineStore('entry', () => {
           ui.error = r.message ?? t('entry.opFailed')
           return
         }
-        entries.value = r.entries ?? entries.value
+        applyWrite(r)
         prompt.value = null
 
         if (p.mode === 'createGroup') {
-          expandGroup(p.value) // 新组默认展开，否则建完看不见（空组本来就不在列表里）
+          expandGroup(p.value) // 新组默认展开（空组不会自己收起来，但用户可能刚「全收起」过）
+          ui.flash(t('entry.groupCreated'))
         } else if (p.mode === 'moveEntry') {
           expandGroup(p.value) // 移动到的目标组可能正收起着
         } else if (p.mode === 'renameGroup') {
@@ -446,7 +538,7 @@ export const useEntryStore = defineStore('entry', () => {
           ui.error = r.message ?? t('entry.deleteFailed')
           return
         }
-        entries.value = r.entries ?? entries.value
+        applyWrite(r)
         if (detail.value?.path.startsWith(`${c.group}/`)) resetView()
         ui.flash(c.count > 0 ? t('entry.groupDeletedMany', { n: c.count }) : t('entry.groupDeleted'))
       })
@@ -485,9 +577,11 @@ export const useEntryStore = defineStore('entry', () => {
     filtered,
     groups,
     groupNames,
+    emptyGroups,
     promptTitle,
     promptHint,
     setEntries,
+    clearIndex,
     resetView,
     selectEntry,
     startNew,

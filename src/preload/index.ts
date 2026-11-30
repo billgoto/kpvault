@@ -80,8 +80,9 @@ const api: VaultApi = {
     exportCsv: (): Promise<CsvExportResult> => call(CH.vaultExportCsv),
     openExportFolder: (): Promise<{ ok: boolean }> => call(CH.vaultExportOpenFolder),
     changeMasterPassword: (req: ChangePasswordRequest): Promise<WriteResult> => call(CH.vaultChangeMasterPassword, req),
-    onEntries: (cb: (entries: EntrySummary[]) => void): (() => void) => {
-      const handler = (_ev: unknown, payload: EntrySummary[]): void => cb(payload)
+    onEntries: (cb: (payload: { entries: EntrySummary[]; emptyGroups?: string[] }) => void): (() => void) => {
+      const handler = (_ev: unknown, payload: { entries: EntrySummary[]; emptyGroups?: string[] }): void =>
+        cb(payload)
       ipcRenderer.on(CH.pushEntries, handler)
       return () => ipcRenderer.removeListener(CH.pushEntries, handler)
     },
@@ -143,6 +144,16 @@ const api: VaultApi = {
       const handler = (_ev: unknown, payload: UnlockResult): void => cb(payload)
       ipcRenderer.on(CH.pushUnlocked, handler)
       return () => ipcRenderer.removeListener(CH.pushUnlocked, handler)
+    },
+    onKdf: (cb: (kdf: { raw: string; weak: boolean }) => void): (() => void) => {
+      const handler = (_ev: unknown, payload: { raw: string; weak: boolean }): void => cb(payload)
+      ipcRenderer.on(CH.pushKdf, handler)
+      return () => ipcRenderer.removeListener(CH.pushKdf, handler)
+    },
+    onBackupAlarm: (cb: (state: BackupCheckState) => void): (() => void) => {
+      const handler = (_ev: unknown, payload: BackupCheckState): void => cb(payload)
+      ipcRenderer.on(CH.pushAlarm, handler)
+      return () => ipcRenderer.removeListener(CH.pushAlarm, handler)
     },
   },
 }
