@@ -54,11 +54,16 @@
         "to": "tray-locked.png"
       },
       {
+        "from": "resources/icon.ico",
+        "to": "icon.ico"
+      },
+      {
         "from": "browser-extension",
         "to": "browser-extension"
       }
     ],
     "win": {
+      "icon": "resources/icon.ico",
       "target": [
         {
           "target": "nsis",

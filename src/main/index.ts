@@ -16,6 +16,7 @@
  */
 
 import { app, BrowserWindow, globalShortcut, Menu, powerMonitor, session as electronSession, shell } from 'electron'
+import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { CliStatus, EntrySummary } from '../shared/types'
 import { ConfigStore } from './config/store'
@@ -28,6 +29,23 @@ import { SyncWatcher } from './sync/engine'
 import { CH } from '../shared/channels'
 
 const isDev = !app.isPackaged
+
+/**
+ * 窗口图标（任务栏 / Alt+Tab）。
+ *
+ * `win.icon` 只影响 exe 本身与安装包快捷方式，BrowserWindow 不指定就落到
+ * Electron 默认图标 —— 一个密码管理器顶着 Electron 默认图标很掉价。
+ * 打包后由 extraResources 放到 resourcesPath，开发期回落到工程里的 resources/。
+ * 找不到就返回 undefined（Electron 用自己的默认值，不至于起不来）。
+ */
+function windowIconPath(): string | undefined {
+  const candidates = [
+    join(process.resourcesPath ?? '', 'icon.ico'),
+    join(app.getAppPath(), 'resources', 'icon.ico'),
+    join(__dirname, '../../resources/icon.ico'),
+  ]
+  return candidates.find((p) => p && existsSync(p))
+}
 
 /**
  * 开发态隔离 userData（v1.44）。
@@ -155,6 +173,8 @@ function createWindow(): void {
     minWidth: 860,
     minHeight: 560,
     show: false,
+    // 任务栏 / Alt+Tab 用应用自己的图标（不指定会落到 Electron 默认图标）
+    icon: windowIconPath(),
     // 完全自绘标题栏：系统标题栏交给 .bar（TopBar.vue）承担
     frame: false,
     // 禁用最大化：去掉 WS_MAXIMIZEBOX，Win+Up / 系统菜单也无法把窗口撑满

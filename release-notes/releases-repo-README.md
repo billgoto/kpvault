@@ -11,11 +11,11 @@
 
 | 文件 | 说明 | 大小 |
 | :--- | :--- | ---: |
-| [**KPVault-Setup.exe**](https://github.com/billgoto/kpvault-releases/releases/latest/download/KPVault-Setup.exe) | 应用安装包（Windows x64 / NSIS） | 114,894,889 B |
+| [**KPVault-Setup.exe**](https://github.com/billgoto/kpvault-releases/releases/latest/download/KPVault-Setup.exe) | 应用安装包（Windows x64 / NSIS） | 114,910,808 B |
 | [**KeePassXC-2.8.0-x64.zip**](https://github.com/billgoto/kpvault-releases/releases/latest/download/KeePassXC-2.8.0-x64.zip) | 运行必需组件（KeePassXC portable，**★ 官方原版**，未做任何修改） | 70,348,471 B |
 | [update.json](https://github.com/billgoto/kpvault-releases/releases/latest/download/update.json) | 客户端自动更新用的清单，一般不需要手动下载 | — |
 
-> 链接里的 `latest` 是固定 tag，附件名也固定，所以上面两条**永久有效**，始终指向当前版本。当前版本：**0.4.2**（2026-11-30）。
+> 链接里的 `latest` 是固定 tag，附件名也固定，所以上面两条**永久有效**，始终指向当前版本。当前版本：**0.4.3**（2026-12-01）。
 
 **两个文件都要。** 应用刻意不打包 KeePassXC，只作为界面调用它。请先把 `KeePassXC-2.8.0-x64.zip` 解压到一个固定目录（例如 `D:\Portable\KeePassXC-2.8.0-x64`），再装应用——首次启动会探测 `keepassxc-cli`，找不到时手动指向那个目录即可。也可以直接从 [KeePassXC 官网](https://keepassxc.org/download/) 安装（**≥ 2.7.0**，推荐 2.8.0）。
 
@@ -25,7 +25,7 @@
 
 | 文件 | SHA-256 |
 | :--- | :--- |
-| `KPVault-Setup.exe`（0.4.2） | `0f4a455457fb0749d33294a4aaf3507f23247e76b8ff82e4580aa6a4baab8819` |
+| `KPVault-Setup.exe`（0.4.3） | `6f124ef785b7f72ec496d6e0b254569ac2e6779b63a4225ad95a1b95e616d273` |
 | `KeePassXC-2.8.0-x64.zip` | `48ff4f088e9ce70e241da1270e5081528dba77c38b17dae4aa6690ffc50fc828` |
 
 ```powershell
