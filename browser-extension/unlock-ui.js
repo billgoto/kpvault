@@ -1,3 +1,20 @@
+/*
+ * KPVault - KeePassXC 的 Windows 桌面界面层
+ * Copyright (C) 2026 goo
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, version 3 of the License.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU General Public License for more details.
+ *
+ * You should have received a copy of the GNU General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ */
+
 /**
  * 解锁界面的唯一实现。两处共用：
  *   - `unlock.html`：页面浮层触发的**独立小窗口**（popup 打开时开窗会让它失焦关闭，所以页面场景必须开窗）；

@@ -440,6 +440,14 @@ The config holds the WebDAV app password and the browser pairing token, both pre
 
 ## 14. License and third-party components
 
-- This project declares `GPL-3.0-only` in `package.json`.
+**License: GNU General Public License v3.0 (`GPL-3.0-only`)** — the full text is in [LICENSE](LICENSE) at the repository root.
+
+Copyright (C) 2026 goo
+
+- The source code and the bundled browser extension are both licensed under GPL-3.0-only (the same value as the SPDX identifier in `package.json`).
+- Distributing the installer is likewise subject to the GPL: you must make the corresponding source available, or provide a valid written offer as described in GPL v3 §6.
 - **The installer does not distribute KeePassXC or its Qt dependencies**; users install KeePassXC themselves. Its name and icon belong to the KeePassXC project — follow its own license when using or redistributing them.
 - The browser fill extension is an in-house implementation and does not use the official KeePassXC-Browser extension or protocol.
+- Third-party components: Vue and Pinia (MIT); Electron, electron-vite, electron-builder, Vite, TypeScript and Vitest (MIT / BSD family, all compatible with GPL v3). The Chromium, Node.js and other runtimes shipped by Electron keep their original licenses — see `LICENSES.chromium.html` in the installed package.
+
+> **This project provides no commercial support or enterprise licensing.** If your organization's compliance policy does not accept GPL-3.0, please do not use it. For a non-GPL license, contact the author to negotiate separately (the author reserves that right).

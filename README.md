@@ -442,6 +442,14 @@
 
 ## 14. 许可证与第三方组件
 
-- 本项目源码在 `package.json` 中声明为 `GPL-3.0-only`。
+**许可证：GNU General Public License v3.0（`GPL-3.0-only`）**，全文见仓库根目录的 [LICENSE](LICENSE)。
+
+Copyright (C) 2026 goo
+
+- 源码与随附的浏览器扩展均在 GPL-3.0-only 下授权（`package.json` 的 SPDX 标识为同一值）。
+- 分发安装包时同样受 GPL 约束：需一并提供对应源码，或按 GPL v3 §6 给出有效的源码获取方式。
 - **安装包不分发 KeePassXC 及其 Qt 依赖**，KeePassXC 由用户自行安装；其名称与图标归 KeePassXC 项目所有，使用与分发请遵守其自身许可。
 - 浏览器填充扩展是自研实现，不使用 KeePassXC-Browser 官方扩展或协议。
+- 第三方组件：Vue、Pinia（MIT），Electron、electron-vite、electron-builder、Vite、TypeScript、Vitest（均为 MIT / BSD 系，与 GPL v3 兼容）。Electron 分发的 Chromium、Node.js 等运行时保留各自原始许可，详见安装包内的 `LICENSES.chromium.html`。
+
+> **本项目不提供任何形式的商业支持或企业授权。** 如贵司合规政策不接受 GPL-3.0，请勿使用；若需要非 GPL 授权，请联系作者单独协商（作者保留该权利）。
