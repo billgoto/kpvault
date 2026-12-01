@@ -114,7 +114,10 @@ function readNotes() {
   return first ? first.split('\n').slice(1).join('\n').trim().slice(0, 1600) : ''
 }
 
-/** GitHub REST 调用：非 2xx 直接抛，调用方要么等它失败、要么自己 catch */
+/**
+ * GitHub REST 调用：非 2xx 直接抛，调用方要么等它失败、要么自己 catch。
+ * 抛出的 Error 带 `status`，调用方据此区分「资源不存在(404)」与「查询本身失败」。
+ */
 async function ghApi(path, init = {}) {
   const res = await fetch(`${GH_API}${path}`, {
     ...init,
@@ -134,7 +137,9 @@ async function ghApi(path, init = {}) {
     body = null
   }
   if (!res.ok) {
-    throw new Error(`GitHub API ${res.status} ${path}：${(text || '').slice(0, 200)}`)
+    const err = new Error(`GitHub API ${res.status} ${path}：${(text || '').slice(0, 200)}`)
+    err.status = res.status
+    throw err
   }
   return body
 }
@@ -184,32 +189,48 @@ function findInstaller(version) {
   return { installer: hit.sort((a, b) => b.size - a.size)[0] ?? null, stale }
 }
 
-/** 找（或创建）固定 tag 的 Release —— 复用同一个 release，附件名固定，链接因此永久有效 */
+/**
+ * 找（或创建）固定 tag 的 Release —— 复用同一个 release，附件名固定，链接因此永久有效。
+ *
+ * **只有 404 才走「创建」分支**：早先这里用裸 try/catch 兜住一切错误，于是网络超时、
+ * 401 令牌失效、403 限流都会被当成「Release 不存在」去 POST 建一个新的，
+ * 撞上同名 tag 拿到 422，报错还长得像「创建失败」——真正的原因（查询失败）被彻底掩盖。
+ * 现在 404 → 建；其它 → 原样抛出，并说明是「查询」这一步出的问题。
+ */
 async function ensureRelease(version, notes) {
+  let existing
   try {
-    const release = await ghApi(`/repos/${ghRepo}/releases/tags/${RELEASE_TAG}`)
-    const updated = await ghApi(`/repos/${ghRepo}/releases/${release.id}`, {
+    existing = await ghApi(`/repos/${ghRepo}/releases/tags/${RELEASE_TAG}`)
+  } catch (err) {
+    if (err?.status !== 404) {
+      fail(`查询 GitHub Release（tag=${RELEASE_TAG}）失败，未做任何修改：${err?.message ?? err}`)
+    }
+    existing = null
+  }
+
+  if (existing) {
+    const updated = await ghApi(`/repos/${ghRepo}/releases/${existing.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: `Latest (${version})`, body: notes }),
     })
     info(`已更新 GitHub Release（id=${updated.id}）`)
     return updated
-  } catch {
-    const created = await ghApi(`/repos/${ghRepo}/releases`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        tag_name: RELEASE_TAG,
-        name: `Latest (${version})`,
-        body: notes,
-        draft: false,
-        prerelease: false,
-      }),
-    })
-    info(`已创建 GitHub Release：${ghRepo} tag=${RELEASE_TAG}`)
-    return created
   }
+
+  const created = await ghApi(`/repos/${ghRepo}/releases`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      tag_name: RELEASE_TAG,
+      name: `Latest (${version})`,
+      body: notes,
+      draft: false,
+      prerelease: false,
+    }),
+  })
+  info(`已创建 GitHub Release：${ghRepo} tag=${RELEASE_TAG}`)
+  return created
 }
 
 async function main() {
