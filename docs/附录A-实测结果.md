@@ -1,8 +1,8 @@
 # 附录 A 实测结果
 
 - 执行时间：2026-11-12T04:28:28.149Z
-- CLI：`D:/Portable/KeePassXC-2.8.0-x64/keepassxc-cli.exe`
-- 临时库目录：`C:\Users\GaoBiao\AppData\Local\Temp\kp-probe-RRracH`
+- CLI：`<KeePassXC 目录>/keepassxc-cli.exe`
+- 临时库目录：`<临时目录>`
 - 全部使用测试假密码，报告不含任何真实凭据。
 
 ## 结论表
@@ -25,7 +25,7 @@
 | A-12 | clip 在非交互 shell 可用性 | ✅ | 可用（可考虑替代 Electron 剪贴板） |
 | A-19 | db-edit -p 的 stdin 序列 | ✅ | 需写 3 行（新密码要重复确认）；新密码可解锁 |
 | A-18b | db-create 带 --set-key-file | ✅ | 密钥文件自动生成；不带 -k → code=1；带 -k → code=0 |
-| A-9 | 错误场景的 stderr 原文 | ✅ | 错密码(code 1)"输入密码以解锁 C:\Users\GaoBiao\AppData\Local\Temp\kp-probe-RRracH\b.kdbx： 读取数据库时出错：输入的凭据无效，请重试。 "｜不存在(code 1)"打开数据库文件 C:\Users\GaoBiao\AppData\Local\Temp\kp-probe-RRracH\nope.kdbx 失败：文件未找到"｜损坏(code 1)"输入密码以解锁 C:\Users\GaoBiao\AppData\Local\Temp\kp-probe-RRracH\corrupt.kdbx： 读取数据库时出错：不是一个 Ke"｜错密钥(code 1)"输入密码以解锁 C:\Users\GaoBiao\AppData\Local\Temp\kp-probe-RRracH\b.kdbx： 无法加载密钥文件 C:\Users\GaoB" |
+| A-9 | 错误场景的 stderr 原文 | ✅ | 错密码(code 1)"输入密码以解锁 <临时目录>\b.kdbx： 读取数据库时出错：输入的凭据无效，请重试。 "｜不存在(code 1)"打开数据库文件 <临时目录>\nope.kdbx 失败：文件未找到"｜损坏(code 1)"输入密码以解锁 <临时目录>\corrupt.kdbx： 读取数据库时出错：不是一个 Ke"｜错密钥(code 1)"输入密码以解锁 <临时目录>\b.kdbx： 无法加载密钥文件 <用户目录>" |
 | A-9b | 错误信息是否受 LANG/LC_ALL 影响 | ✅ | 默认输出中文；LANG=en 后仍是中文（不可强制英文） |
 | A-8 | merge -d 的输出格式（判定"无变更"） | ✅ | 有差异 code=0："已添加: '/密码/g'/'b1' [{5dc95be7-33fc-47d0-86a3-2820da6d13e8}] 合并操作未修改数据库。"｜自比 code=0："合并操作未修改数据库。" |
 | A-38 | `export -f csv` 是否包含回收站条目 | ✅ | **包含**：条目删进回收站后 Group 列变成「密码/回收站」，照常导出（code=0）。所以「回收站条目不显示」必须由 `parseExportCsv` 自己按组名剔除，不能指望 CLI 过滤 |
@@ -51,7 +51,7 @@
 ### A-1 add -p 的 stdin 序列（主密码 + 条目密码）
 
 ```json
-{"seq":2,"mkdirCode":0,"stderr":"输入密码以解锁 C:\\Users\\GaoBiao\\AppData\\Local\\Temp\\kp-probe-RRracH\\b.kdbx：\r\n\r\n","stdout":"输入新条目的密码：已成功添加条目 x1。\r\n"}
+{"seq":2,"mkdirCode":0,"stderr":"输入密码以解锁 <临时目录>\\b.kdbx：\r\n\r\n","stdout":"输入新条目的密码：已成功添加条目 x1。\r\n"}
 ```
 
 ### A-4 export -f csv 的列顺序
@@ -75,25 +75,25 @@
 ### A-2 edit -p 的 stdin 序列
 
 ```json
-{"seq":2,"target":"web/x1","stderr":"输入密码以解锁 C:\\Users\\GaoBiao\\AppData\\Local\\Temp\\kp-probe-RRracH\\b.kdbx：\r\n\r\n"}
+{"seq":2,"target":"web/x1","stderr":"输入密码以解锁 <临时目录>\\b.kdbx：\r\n\r\n"}
 ```
 
 ### A-3 rm 是否需要 y 确认
 
 ```json
-{"stderr":"输入密码以解锁 C:\\Users\\GaoBiao\\AppData\\Local\\Temp\\kp-probe-RRracH\\c.kdbx：\r\n"}
+{"stderr":"输入密码以解锁 <临时目录>\\c.kdbx：\r\n"}
 ```
 
 ### A-20a mv 到已有同名条目的分组
 
 ```json
-{"code":0,"stderr":"输入密码以解锁 C:\\Users\\GaoBiao\\AppData\\Local\\Temp\\kp-probe-RRracH\\d1.kdbx：\r\n","state":["g2:same","g2:same","回收站/g1:child"],"dup":["g2:same"]}
+{"code":0,"stderr":"输入密码以解锁 <临时目录>\\d1.kdbx：\r\n","state":["g2:same","g2:same","回收站/g1:child"],"dup":["g2:same"]}
 ```
 
 ### A-20b rmdir 非空分组
 
 ```json
-{"code":0,"stderr":"输入密码以解锁 C:\\Users\\GaoBiao\\AppData\\Local\\Temp\\kp-probe-RRracH\\d1.kdbx：\r\n","state":["g2:same","g2:same","回收站/g1:child"]}
+{"code":0,"stderr":"输入密码以解锁 <临时目录>\\d1.kdbx：\r\n","state":["g2:same","g2:same","回收站/g1:child"]}
 ```
 
 ### A-21 回收站的实际组名（是否本地化）
@@ -105,19 +105,19 @@
 ### A-11 中文路径 / 条目名 / URL
 
 ```json
-{"addCode":0,"addErr":"输入密码以解锁 C:\\Users\\GaoBiao\\AppData\\Local\\Temp\\kp-probe-RRracH\\中文目录\\密码库.kdbx：\r\n\r\n","enc":"utf8/utf8","header":["Group","Title","Username","Password","URL","Notes","TOTP","Icon","Last Modified","Created\r"]}
+{"addCode":0,"addErr":"输入密码以解锁 <临时目录>\\中文目录\\密码库.kdbx：\r\n\r\n","enc":"utf8/utf8","header":["Group","Title","Username","Password","URL","Notes","TOTP","Icon","Last Modified","Created\r"]}
 ```
 
 ### A-12 clip 在非交互 shell 可用性
 
 ```json
-{"code":0,"stderr":"输入密码以解锁 C:\\Users\\GaoBiao\\AppData\\Local\\Temp\\kp-probe-RRracH\\b.kdbx：\r\n"}
+{"code":0,"stderr":"输入密码以解锁 <临时目录>\\b.kdbx：\r\n"}
 ```
 
 ### A-19 db-edit -p 的 stdin 序列
 
 ```json
-{"seq":3,"verified":true,"stderr":"输入密码以解锁 C:\\Users\\GaoBiao\\AppData\\Local\\Temp\\kp-probe-RRracH\\f1.kdbx：\r\n输入用于加密数据库的密码（可选）：\r\n重复密码：\r\n"}
+{"seq":3,"verified":true,"stderr":"输入密码以解锁 <临时目录>\\f1.kdbx：\r\n输入用于加密数据库的密码（可选）：\r\n重复密码：\r\n"}
 ```
 
 ### A-18b db-create 带 --set-key-file
@@ -129,17 +129,17 @@
 ### A-9 错误场景的 stderr 原文
 
 ```json
-{"wrong":{"code":1,"err":"输入密码以解锁 C:\\Users\\GaoBiao\\AppData\\Local\\Temp\\kp-probe-RRracH\\b.kdbx：\r\n读取数据库时出错：输入的凭据无效，请重试。\r\n如果此现象重复发生，可能您的数据库文件已损坏。\r\n"},"missing":{"code":1,"err":"打开数据库文件 C:\\Users\\GaoBiao\\AppData\\Local\\Temp\\kp-probe-RRracH\\nope.kdbx 失败：文件未找到\r\n"},"corrupt":{"code":1,"err":"输入密码以解锁 C:\\Users\\GaoBiao\\AppData\\Local\\Temp\\kp-probe-RRracH\\corrupt.kdbx：\r\n读取数据库时出错：不是一个 KeePass 数据库。\r\n"},"badKey":{"code":1,"err":"输入密码以解锁 C:\\Users\\GaoBiao\\AppData\\Local\\Temp\\kp-probe-RRracH\\b.kdbx：\r\n无法加载密钥文件 C:\\Users\\GaoBiao\\AppData\\Local\\Temp\\kp-probe-RRracH\\no-such.keyx：系统找不到指定的文件。\r\n"}}
+{"wrong":{"code":1,"err":"输入密码以解锁 <临时目录>\\b.kdbx：\r\n读取数据库时出错：输入的凭据无效，请重试。\r\n如果此现象重复发生，可能您的数据库文件已损坏。\r\n"},"missing":{"code":1,"err":"打开数据库文件 <临时目录>\\nope.kdbx 失败：文件未找到\r\n"},"corrupt":{"code":1,"err":"输入密码以解锁 <临时目录>\\corrupt.kdbx：\r\n读取数据库时出错：不是一个 KeePass 数据库。\r\n"},"badKey":{"code":1,"err":"输入密码以解锁 <临时目录>\\b.kdbx：\r\n无法加载密钥文件 <临时目录>\\no-such.keyx：系统找不到指定的文件。\r\n"}}
 ```
 
 ### A-9b 错误信息是否受 LANG/LC_ALL 影响
 
 ```json
-{"zh":"输入密码以解锁 C:\\Users\\GaoBiao\\AppData\\Local\\Temp\\kp-probe-RRracH\\b.kdbx：\n读取数据库时出错：输入的凭据无效，请重试。\n如果此现象重复发生，可能您的数据库文件已损坏。","en":"输入密码以解锁 C:\\Users\\GaoBiao\\AppData\\Local\\Temp\\kp-probe-RRracH\\b.kdbx：\n读取数据库时出错：输入的凭据无效，请重试。\n如果此现象重复发生，可能您的数据库文件已损坏。"}
+{"zh":"输入密码以解锁 <临时目录>\\b.kdbx：\n读取数据库时出错：输入的凭据无效，请重试。\n如果此现象重复发生，可能您的数据库文件已损坏。","en":"输入密码以解锁 <临时目录>\\b.kdbx：\n读取数据库时出错：输入的凭据无效，请重试。\n如果此现象重复发生，可能您的数据库文件已损坏。"}
 ```
 
 ### A-8 merge -d 的输出格式（判定"无变更"）
 
 ```json
-{"diff":{"code":0,"out":"\t已添加: '/密码/g'/'b1' [{5dc95be7-33fc-47d0-86a3-2820da6d13e8}]\r\n合并操作未修改数据库。\r\n","err":"输入密码以解锁 C:\\Users\\GaoBiao\\AppData\\Local\\Temp\\kp-probe-RRracH\\m1.kdbx：\r\n"},"same":{"code":0,"out":"合并操作未修改数据库。\r\n","err":"输入密码以解锁 C:\\Users\\GaoBiao\\AppData\\Local\\Temp\\kp-probe-RRracH\\m1.kdbx：\r\n"}}
+{"diff":{"code":0,"out":"\t已添加: '/密码/g'/'b1' [{5dc95be7-33fc-47d0-86a3-2820da6d13e8}]\r\n合并操作未修改数据库。\r\n","err":"输入密码以解锁 <临时目录>\\m1.kdbx：\r\n"},"same":{"code":0,"out":"合并操作未修改数据库。\r\n","err":"输入密码以解锁 <临时目录>\\m1.kdbx：\r\n"}}
 ```
