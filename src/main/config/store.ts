@@ -31,8 +31,10 @@ export interface AppConfig {
    * 默认开启：仅监听 127.0.0.1 + 扩展 Origin 校验 + 令牌，不开则扩展永远连不上。
    * token 用 safeStorage 加密后存这里（base64）；平台不支持加密时退化为明文并标记。
    *
-   * `confirmReveal`（v1.22）：填充前是否在应用内弹确认框。**默认 false = 直接放行**，
-   * 把"人确认"这道闸改成可选项；代价是任何拿到令牌的本机程序都能直接取明文（见 §4.8）。
+   * `confirmReveal`（v1.22）：填充前是否在应用内弹确认框。
+   * **v0.4.3 起默认 true**：曾经默认 false（直接放行），把"人确认"这道闸改成可选项，
+   * 代价是任何拿到令牌的本机程序都能直接取明文（见 §4.8）。密码工具的默认值应当是
+   * 「最小惊讶」——嫌烦的用户自己去设置里关，而不是让不知情的人默认裸奔。
    */
   browser: {
     enabled: boolean
@@ -41,6 +43,16 @@ export interface AppConfig {
     port: number
     confirmReveal: boolean
   }
+
+  /**
+   * 配置里出现过哪些字段（v0.4.3）。
+   *
+   * 用途只有一个：判断某个默认值该不该「迁移」。`browser` 是整体合并的，
+   * 老配置里没有 `confirmReveal` 时合并后也是 false —— 光看合并结果无法区分
+   * 「用户主动关掉了」和「这个字段当年还不存在」。所以 load() 把磁盘上真实
+   * 存在过的字段路径记在这里（不落盘），迁移逻辑据此决定受影响的键。
+   */
+  meta: { seenKeys: string[] }
 
   /**
    * WebDAV 同步主库（v1.36）。
@@ -93,7 +105,7 @@ const DEFAULTS: AppConfig = {
   // 默认跟随系统：中文系统开箱即中文，英文系统开箱即英文，不需要用户先改设置
   ui: { language: 'auto' },
   shortcuts: { globalToggle: false, accelerator: 'CommandOrControl+Shift+Space' },
-  browser: { enabled: true, tokenEnc: null, tokenPlain: false, port: 47823, confirmReveal: false },
+  browser: { enabled: true, tokenEnc: null, tokenPlain: false, port: 47823, confirmReveal: true },
   webdav: {
     enabled: false,
     url: '',
@@ -105,6 +117,7 @@ const DEFAULTS: AppConfig = {
     allowSelfSigned: false,
     intervalMs: 60_000,
   },
+  meta: { seenKeys: [] },
 }
 
 /**
@@ -116,6 +129,8 @@ export class ConfigStore {
   private data: AppConfig
   /** load() 里做过迁移就需要回写，否则每次启动都重复迁移（无害但脏） */
   private migrated = false
+  /** 磁盘上真实出现过的字段路径（见 AppConfig.meta 的说明），只在内存里 */
+  private seenKeys: string[] = []
 
   constructor(userDataDir: string) {
     this.file = join(userDataDir, 'config.json')
@@ -127,6 +142,22 @@ export class ConfigStore {
         /* 目录只读等场景不阻断启动，下次再来 */
       }
     }
+  }
+
+  /**
+   * 把磁盘上出现过的字段路径记进 `seenKeys`（只记一层键，够用且无歧义）。
+   * `nested` 里的分组会把 `组名.子键` 也记一遍，「这个字段当年存不存在」才判得准。
+   */
+  private rememberKeys(parsed: Partial<AppConfig>): void {
+    const keys: string[] = []
+    for (const [k, v] of Object.entries(parsed)) {
+      if (k === 'meta' || v === undefined || v === null) continue
+      keys.push(k)
+      if (typeof v === 'object' && !Array.isArray(v)) {
+        for (const sub of Object.keys(v as Record<string, unknown>)) keys.push(`${k}.${sub}`)
+      }
+    }
+    this.seenKeys = keys
   }
 
   private load(): AppConfig {
@@ -146,6 +177,16 @@ export class ConfigStore {
         update.baseUrl = DEFAULT_UPDATE_BASE_URL
         this.migrated = true
       }
+      this.rememberKeys(parsed)
+      /**
+       * v0.4.3 迁移：`confirmReveal` 默认从 false 改成 true（填充前先确认）。
+       * **只升级「当年没有这个字段」的老配置**——盘上写了 false 的，那是用户
+       * 主动关掉的，必须尊重（否则等于偷偷改用户设置）。
+       * 判据是 seenKeys：合并后的值区分不出这两种情况。
+       */
+      const needsConfirmRevealMigration =
+        !!parsed.browser && !this.seenKeys.includes('browser.confirmReveal')
+      if (needsConfirmRevealMigration) this.migrated = true
       return {
         ...structuredClone(DEFAULTS),
         ...parsed,
@@ -155,7 +196,13 @@ export class ConfigStore {
         window: { ...DEFAULTS.window, ...parsed.window },
         ui: { ...DEFAULTS.ui, ...parsed.ui },
         shortcuts: { ...DEFAULTS.shortcuts, ...parsed.shortcuts },
-        browser: { ...DEFAULTS.browser, ...parsed.browser },
+        browser: {
+          ...DEFAULTS.browser,
+          ...parsed.browser,
+          // 缺字段时用新默认值 true；写了 false 的保留 false
+          confirmReveal: needsConfirmRevealMigration ? true : (parsed.browser?.confirmReveal ?? true),
+        },
+        meta: { seenKeys: this.seenKeys },
       }
     } catch {
       return structuredClone(DEFAULTS)
@@ -177,6 +224,8 @@ export class ConfigStore {
       ui: { ...this.data.ui, ...next.ui },
       shortcuts: { ...this.data.shortcuts, ...next.shortcuts },
       browser: { ...this.data.browser, ...next.browser },
+      // meta 是 load() 推导出来的内部状态，不接受外部写入
+      meta: this.data.meta,
     }
     this.save()
     return this.data

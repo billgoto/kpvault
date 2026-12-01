@@ -27,6 +27,21 @@ All cryptography, database access and merging is delegated to the `keepassxc-cli
 > 1. **KeePassXC is not bundled.** The app is only a UI: install [KeePassXC](https://keepassxc.org/download/) (≥ 2.7.0) first, or unzip the portable build shipped on the download page, and let the app locate `keepassxc-cli.exe`.
 > 2. **The master password is stored nowhere and cannot be recovered.** Forget it and the database is gone for good; backups are encrypted with the same password and are equally unreadable.
 
+### Why should you trust it?
+
+Handing over your passwords deserves a skeptical "why should I". This project has **not been through a third-party security audit**, so it does not ask you to believe anything in this README — all four checks below you can run yourself.
+
+| Your worry | How to check it yourself |
+| :--- | :--- |
+| Does it upload my passwords somewhere? | **Unplug the network** (or disable the adapter) and keep using it: search, create, edit, copy, back up and fill all still work. Apart from WebDAV sync and update checks there are no outbound requests |
+| Does it quietly modify my data? | Open `%APPDATA%\KPVault\data\main.kdbx` in the **official KeePassXC client** — entries, groups and passwords must match the app exactly. KPVault does no format conversion and does not lock you into the database |
+| Does it phone home? | Capture traffic with Fiddler / mitmproxy / Wireshark: besides WebDAV sync (your own server) and the GitHub update check, there should be no other connections |
+| Is the master password written to disk? | `%APPDATA%\KPVault\config.json` contains no master password; every backup in `backups\` requires the master password to open. Keys in memory are zeroed on lock |
+
+And the most important one: **you can walk away at any time.** The database is a standard KeePass file, so uninstalling KPVault loses nothing — that is the most concrete benefit of "UI layer only": **it cannot lock you in.**
+
+The full security model, known weaknesses and the vulnerability-reporting channel are in [SECURITY.md](SECURITY.md).
+
 ## Contents
 
 - [Quick start](#quick-start)
@@ -44,6 +59,7 @@ All cryptography, database access and merging is delegated to the `keepassxc-cli
 - [12. Data and config locations](#12-data-and-config-locations)
 - [13. FAQ](#13-faq)
 - [14. License and third-party components](#14-license-and-third-party-components)
+- [Security policy (SECURITY.md)](SECURITY.md)
 
 ---
 
@@ -104,7 +120,7 @@ Open any login page → click the extension icon → the "Matched" tab should li
 | Settings shows "Not running" and mentions the port is in use | `47823` is taken — most often another KPVault still sitting in the tray. Quit it and re-enable the bridge. The port is fixed, never shifted |
 | Extension says "cannot reach local app" | Clicking an account now launches the app for you (or use "Launch KPVault" in the popup). If it is already running, check 4.1: bridge enabled, port matching |
 | Extension reports a token mismatch | The token is 64 characters — usually an incomplete copy. Use "Re-pair" in the extension and paste again |
-| Want a confirmation before every fill | Turn on "Confirm in app before filling" in settings (off by default; the token is then the only barrier, see [§9](#9-browser-autofill)) |
+| A confirmation every time feels noisy | Turn off "Confirm in app before filling" in settings (on by default: every fill/copy password first shows a confirmation dialog; see [§9](#9-browser-autofill)) |
 
 Next: [§7](#7-backup-and-restore) backup and restore, [§8](#8-webdav-sync) WebDAV sync, [§6.4](#64-csv-import--export) migrating from another password manager.
 
@@ -371,7 +387,7 @@ The only difference between the two items is the data source: **the username com
 
 **When the app is not running**: clicking an account (page overlay, context-menu "Fill password", or the popup list) **launches the app and finishes the fill afterwards** — the browser asks "Open KPVault?" the first time; click "Open" (tick "Always allow" to stop being asked). If the app comes up locked, its window is already in front with the password field focused; enter the master password and the fill happens automatically, without switching back. Waiting caps at 20 s (plus up to 90 s for unlocking). If you do not want web pages launching the app, untick "Launch KPVault when unreachable" at the bottom of the popup — you will then only see a hint and can start it yourself. Auto-launch and the button both rely on the `kpvault://` protocol registered by the installer (development mode and portable/green builds do not register it). If the app is running but unreachable, check that the bridge is enabled, that no "port in use" error is shown, and that the port matches (default `47823`, the app never shifts it; the extension probes 47823–47832 and corrects itself).
 
-> ⚠️ **Security trade-off**: "Confirm in app before filling" is **off** by default, so clicking fill/copy hands plaintext to the browser or the clipboard directly; the pairing token is the only barrier — any local program that obtains it can read plaintext. If you do not trust the machine, turn that switch on (fill and copy then show a confirmation dialog first).
+> ⚠️ **Secure default**: "Confirm in app before filling" is **on** by default — every fill or copy password first shows a native confirmation dialog in the app, and plaintext only reaches the browser or clipboard after you click Allow. **Turning it off makes the pairing token the only barrier**: any local program holding it can read plaintext. Only disable it if you fully trust this machine; details in [SECURITY.md](SECURITY.md).
 
 ---
 

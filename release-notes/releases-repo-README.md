@@ -55,6 +55,17 @@ Get-FileHash .\KPVault-Setup.exe -Algorithm SHA256
 
 升级不会丢库：密码库固定在 `%APPDATA%\KPVault\data\main.kdbx`，升级与卸载都不删除它。
 
+## 凭什么信它
+
+**本项目未经过第三方安全审计**，不要求你相信任何一句宣传。以下都能自己验证：
+
+- **拔掉网线**后应用照常可用（搜索、编辑、复制、备份、填充），除 WebDAV 同步与检查更新外无对外请求。
+- 用 **KeePassXC 官方客户端**打开同一个 `main.kdbx`，条目应与应用内完全一致——KPVault 不做格式转换。
+- 你随时可以不用它：库是标准 KeePass 格式，**卸载不损失任何数据**。
+
+完整的安全模型、已知弱点（含无代码签名、令牌是唯一门槛等）和漏洞报告渠道见源码仓库的
+[SECURITY.md](https://gitee.com/goobill/kpvault/blob/master/SECURITY.md)。
+
 ## 更新说明
 
 每个版本的面向用户说明在对应 Release 的正文里；仓库里的 [CHANGELOG.md](https://gitee.com/goobill/kpvault/blob/master/CHANGELOG.md) 是完整记录（源码仓库根目录）。

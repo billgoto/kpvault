@@ -47,8 +47,8 @@ export const useSettingsStore = defineStore('settings', () => {
     updateEnabled: false,
     /** 浏览器填充：启用本地桥（保存时才真的启停本地服务） */
     browserEnabled: false,
-    /** 填充前在应用内确认 */
-    confirmReveal: false,
+    /** 填充前在应用内确认（与主进程默认值保持一致：默认开启） */
+    confirmReveal: true,
     dav: {
       enabled: false,
       url: '',

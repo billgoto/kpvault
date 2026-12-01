@@ -1550,9 +1550,9 @@ export function registerIpc(ctx: IpcContext): void {
      */
     const tl = (key: Parameters<typeof t>[0], params?: Parameters<typeof t>[1]): string =>
       tAs(getLang(), key, params)
-    // v1.22：默认直接放行（用户要求填充不再弹确认）。
-    // 这是一次**安全模型的放宽**：原来"人在环"是挡本机其他进程的最后一道，
-    // 现在令牌成了唯一门槛。想恢复人工确认就把设置里的开关勾上。
+    // v1.22：曾经默认直接放行（用户要求填充不再弹确认），v0.4.3 起默认值翻回 true。
+    // 理由：这是密码工具，"人在环"应当默认开启 —— 令牌是本机唯一门槛，任何拿到它的
+    // 进程都能取明文。想省这一步的用户自己去设置里关，别让不知情的人默认裸奔。
     if (!ctx.config.get().browser.confirmReveal) {
       // 日志只记站点与条目名，绝不记密码（§4.8 安全约束）
       console.log('[browser] %s 直接放行：%s → %s', req.kind, hostOf(req.url ?? ''), req.title)
