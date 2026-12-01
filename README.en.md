@@ -1,5 +1,7 @@
 # KPVault
 
+**License: GPL-3.0-only** · Windows x64 · requires your own KeePassXC ≥ 2.7.0
+
 **KPVault is a Windows desktop app for managing passwords.** Every account lives in an encrypted `.kdbx` file (the KeePassXC format) that opens with a single master password; KPVault is the "how do I actually use it every day" layer — search entries, copy with one keystroke, back up automatically, sync across machines, and fill login forms straight from the browser.
 
 All cryptography, database access and merging is delegated to the `keepassxc-cli` already installed on your machine. The app never parses `.kdbx` and implements no crypto of its own, so what you hold is always a **standard KeePass database** — openable with the official KeePassXC client or any other KeePass tool.

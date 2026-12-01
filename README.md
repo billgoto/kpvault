@@ -1,5 +1,7 @@
 # KPVault
 
+**许可证：GPL-3.0-only** · Windows x64 · 运行需自备 KeePassXC ≥ 2.7.0
+
 **KPVault 是一个管理账号密码的 Windows 桌面软件。** 所有账号和密码存在一个加密的 `.kdbx` 文件里（KeePassXC 的格式），打开它需要一把主密码；KPVault 管的是「平时怎么用它」——搜条目、一键复制、自动备份、多台电脑同步、在浏览器登录框里直接填进去。
 
 真正的加解密、读写库、合并库全部交给本机已安装的 `keepassxc-cli`。应用不解析 `.kdbx`、不实现任何密码学算法，所以你手里始终是**标准的 KeePass 库**，随时能用 KeePassXC 官方客户端或其它 KeePass 工具打开。
