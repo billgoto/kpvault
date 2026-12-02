@@ -31,7 +31,7 @@ const MAX_RECENT = 30
 KP_APPLY_I18N()
 
 /** 缓存与偏好（收藏/最近） */
-const store = { cache: null, favs: [], recent: [] }
+const store = { cache: null, favs: [], recent: [], neverSave: [] }
 /**
  * 视图状态：不放 storage，popup 关掉就重置。
  * `locked` 只影响"解锁条显示与否 + 状态文案"，**不影响列表渲染** ——
@@ -179,10 +179,11 @@ async function handleUnlock(password) {
 }
 
 async function loadStore() {
-  const s = await chrome.storage.local.get({ cache: null, favs: [], recent: [] })
+  const s = await chrome.storage.local.get({ cache: null, favs: [], recent: [], neverSave: [] })
   store.cache = s.cache || null
   store.favs = s.favs || []
   store.recent = s.recent || []
+  store.neverSave = (s.neverSave || []).filter((h) => typeof h === 'string' && h)
 }
 
 /* ---------------- 列表 ---------------- */
@@ -328,6 +329,7 @@ function render() {
   // 真正的门槛放在"取密码"那一步（reveal 在未解锁时返回 LOCKED）。
   $('search').classList.remove('hidden')
   $('tabs').classList.remove('hidden')
+  renderNever()
 
   const all = (store.cache && store.cache.entries) || []
   $('nMatched').textContent = view.host ? String(KP.matchEntries(all, view.url).length) : ''
@@ -370,6 +372,63 @@ function render() {
     box.appendChild(emptyBox(KP_T('pop.moreHidden', { n: entries.length - shown.length })))
   }
   renderMeta()
+}
+
+/* ---------------- 「不再提醒」管理（扩展 0.4.2） ---------------- */
+
+/** 移除一个域名后把名单写回 storage 并重绘两处 UI（就地行 + 清单） */
+async function persistNeverSave(list) {
+  store.neverSave = list
+  try {
+    await chrome.storage.local.set({ neverSave: list })
+  } catch (_err) {
+    showError(KP_T('pop.saveFailed'))
+    return
+  }
+  renderNever()
+}
+
+/**
+ * 就地恢复行 + 折叠清单。
+ * 名单为空时清单整个收起；就地行只在「当前页 host 在名单里」时出现。
+ */
+function renderNever() {
+  const host = view.host && /^https?:/i.test(view.url) ? view.host : ''
+  const inList = Boolean(host) && store.neverSave.includes(host)
+  $('neverRow').classList.toggle('hidden', !inList)
+  if (inList) $('neverHost').textContent = host
+
+  const box = $('neverItems')
+  box.textContent = ''
+  const list = store.neverSave
+  $('neverList').style.display = list.length ? '' : 'none'
+  if (!list.length) return
+  for (const h of list) {
+    const item = document.createElement('div')
+    item.className = 'never-item'
+    const label = document.createElement('span')
+    label.className = 'never-host'
+    label.textContent = h
+    label.title = h
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'link'
+    btn.textContent = KP_T('pop.neverRemove')
+    btn.title = KP_T('pop.neverRestoreTitle')
+    btn.addEventListener('click', () => {
+      void persistNeverSave(store.neverSave.filter((x) => x !== h))
+    })
+    item.append(label, btn)
+    box.appendChild(item)
+  }
+}
+
+async function restoreCurrentNever() {
+  // view.host 在 init/fillEntry 时已用 KP.pageHost 算好（去 www、小写），与 content.js 写名单同一把 key
+  const host = view.host
+  if (!host) return
+  await persistNeverSave(store.neverSave.filter((x) => x !== host))
+  setStatus(KP_T('pop.neverRestored', { host }), 'ok')
 }
 
 /* ---------------- 动作 ---------------- */
@@ -711,6 +770,11 @@ $('sync').addEventListener('click', () => void doSync(true))
 $('autoLaunch').addEventListener('change', (e) => {
   // 只落 storage，background 每次 ensureBridge 现读，无需通知
   void chrome.storage.local.set({ autoLaunch: Boolean(e.target.checked) })
+})
+
+/** 就地恢复当前域名的保存提示（名单读写都在扩展侧，不涉及桥） */
+$('neverRestore').addEventListener('click', () => {
+  void restoreCurrentNever()
 })
 
 /**

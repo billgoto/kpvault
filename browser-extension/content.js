@@ -511,7 +511,7 @@
   background: #111318; border: 1px solid #2a2f3a; border-radius: 8px; padding: 10px; }
 .t { font-size: 13px; margin-bottom: 2px; }
 .s { font-size: 11px; color: #8b93a7; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.row { display: flex; gap: 6px; margin-top: 8px; }
+.row { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
 button { font: inherit; font-size: 12px; color: inherit; background: #1a1d25; border: 1px solid #2a2f3a;
   border-radius: 6px; padding: 4px 10px; cursor: pointer; }
 button:hover { border-color: #4f8cff; }
@@ -529,6 +529,49 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
    * 只放在内存里 —— 不写 storage、不进 URL。
    */
   let pendingSaveIntent = null
+
+  /**
+   * 「不再提醒」的站点名单（扩展 0.4.2）：只存**域名**（`KP.pageHost` 规则：去 www、
+   * 小写 —— 与 popup 的就地恢复行用同一把 key，见 common.js 的唯一实现），不存用户名、
+   * 更不存密码。整键读写 `chrome.storage.local` 的 `neverSave`，上限 500 条
+   * （Set 保持插入序，截尾 = 留新汰旧）。
+   */
+  const NEVER_SAVE_KEY = 'neverSave'
+  const NEVER_SAVE_MAX = 500
+  const neverSave = { loaded: false, set: new Set() }
+
+  /** 惰性读一次名单；读失败按空名单处理（最坏结果是多弹一次气泡，不该中断主流程） */
+  async function ensureNeverSave() {
+    if (neverSave.loaded) return neverSave.set
+    neverSave.loaded = true
+    try {
+      const s = await chrome.storage.local.get({ [NEVER_SAVE_KEY]: [] })
+      const list = Array.isArray(s[NEVER_SAVE_KEY]) ? s[NEVER_SAVE_KEY] : []
+      for (const h of list) {
+        if (typeof h === 'string' && h) neverSave.set.add(h)
+      }
+    } catch (_err) {
+      /* 忽略 */
+    }
+    return neverSave.set
+  }
+
+  /** 判定前必须先 `ensureNeverSave()`（同步读的是内存缓存） */
+  function isNeverSaved(url) {
+    return neverSave.set.has(KP.pageHost(url))
+  }
+
+  /** 点「不再提醒」时调用：归一化域名后写回 storage（写失败不致命，下次登录会再问一次） */
+  async function addNeverSave(url) {
+    const host = KP.pageHost(url)
+    if (!host) return
+    neverSave.set.add(host)
+    try {
+      await chrome.storage.local.set({ [NEVER_SAVE_KEY]: [...neverSave.set].slice(-NEVER_SAVE_MAX) })
+    } catch (_err) {
+      /* 忽略 */
+    }
+  }
 
   function bubbleHost() {
     if (bubble) return bubble
@@ -603,6 +646,10 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
     const ignore = document.createElement('button')
     ignore.type = 'button'
     ignore.textContent = KP_T('cnt.ignore')
+    const neverAsk = document.createElement('button')
+    neverAsk.type = 'button'
+    neverAsk.textContent = KP_T('cnt.neverAsk')
+    neverAsk.title = KP_T('cnt.neverAskTitle')
 
     const msg = document.createElement('div')
     msg.className = 'msg'
@@ -668,7 +715,20 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
       closeBubble()
     })
 
-    row.append(save, ignore)
+    neverAsk.addEventListener('click', () => {
+      // 与「忽略」分开：忽略只管本页 5 分钟，这里是长期意愿，写进持久名单。
+      // 之后这个域名不再自动弹保存提示；popup 的「保存此页登录」不受影响（那是明确的手动意图）。
+      void addNeverSave(url)
+      asked.set(askKey(url, username), Date.now())
+      save.disabled = true
+      ignore.disabled = true
+      neverAsk.disabled = true
+      msg.textContent = KP_T('cnt.neverSaved', { host: hostOf(url) })
+      if (bubbleTimer) clearTimeout(bubbleTimer)
+      bubbleTimer = setTimeout(closeBubble, 2400)
+    })
+
+    row.append(save, ignore, neverAsk)
     card.append(t, s, name, row, msg)
     card.classList.remove('hidden')
   }
@@ -687,6 +747,10 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
    * 再决定：不打扰 / "保存" / "覆盖"。
    */
   async function offerSave(data, duringSubmit) {
+    // 「不再提醒」名单放在 saveCheck 之前：一次 storage 读就挡掉，不必白跑一趟 RPC
+    await ensureNeverSave()
+    if (isNeverSaved(data.url)) return
+
     const key = askKey(data.url, data.username)
     const last = asked.get(key)
     if (last && Date.now() - last < 5 * 60 * 1000) return
@@ -1124,6 +1188,11 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
     const r = await bg('takePending')
     if (!r || !r.pending) return
     if (!sameSite(r.pending.url, location.href)) return
+
+    // 「不再提醒」的域名同样不该在登录跳转后的新页面里冒出来
+    // （这条接手路径不经过 offerSave，守卫要单独放一份）
+    await ensureNeverSave()
+    if (isNeverSaved(r.pending.url)) return
 
     // 再核对一次"新账号还是更新"，避免文案说反；密码没变则连气泡都不弹
     const chk = await bg('saveCheck', {

@@ -16,12 +16,19 @@
  */
 
 /**
- * 扩展侧的共享工具。background（importScripts）与 popup（<script>）都用它，
+ * 扩展侧的共享工具。background（importScripts）、popup（<script>）与
+ * content script（manifest 的 content_scripts，0.4.2 起注入）都用它，
  * 保证"什么算匹配"只有一份实现。
  *
  * 注意：主进程 `server.ts` 的 `hostOf` / `matchEntries` 是权威版本，
  * 这里的规则必须与它逐字对应 —— 偏差的表现是"角标说 2 条，列表只显示 1 条"。
  * 缓存的 `h` 字段由主进程算好，所以下面只做 host 之间的互含判断，不再解析 URL。
+ *
+ * ⚠️ 顶层是裸的 `const KP`，没有重复注入守卫：当前唯一注入点是 manifest 的
+ * content_scripts（Chrome 保证每文档一次）。如果将来要用
+ * `chrome.scripting.executeScript({ files: [...] })` 兜底重注入（比如扩展更新后
+ * 给旧标签页补新脚本），必须先在这里加 `if (globalThis.KP) return` 式的守卫，
+ * 否则第二次注入会因 `const KP` 重复声明直接 SyntaxError。
  */
 
 const KP = {

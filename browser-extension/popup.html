@@ -218,6 +218,29 @@
         padding: 0;
         accent-color: #4f8cff;
       }
+      /* 「不再提醒」清单（扩展 0.4.2） */
+      .never-details summary {
+        cursor: pointer;
+        user-select: none;
+        font-size: 12px;
+        margin-top: 2px;
+      }
+      .never-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        padding: 3px 0 0 6px;
+      }
+      .never-host {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: #8b93a7;
+        font-size: 12px;
+      }
     </style>
   </head>
   <body>
@@ -271,6 +294,22 @@
         <button id="sync" data-i18n="pop.sync">刷新列表</button>
         <button id="savePage" data-i18n-title="pop.savePageTitle" data-i18n="pop.savePage">保存此页登录</button>
       </div>
+
+      <!-- 当前站点被「不再提醒」了：就地恢复（扩展 0.4.2） -->
+      <div class="row hidden" id="neverRow" style="align-items: center">
+        <span class="muted" style="flex: 1; min-width: 0">
+          <span data-i18n="pop.neverHint">已设为不再提醒保存</span>
+          <em id="neverHost" style="font-style: normal; color: #8b93a7; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap"></em>
+        </span>
+        <button class="link" id="neverRestore" data-i18n-title="pop.neverRestoreTitle" data-i18n="pop.neverRestore">恢复提示</button>
+      </div>
+
+      <!-- 全部被屏蔽域名：折叠清单，防“屏蔽错了想不起是哪个站” -->
+      <details id="neverList" class="never-details" style="margin-top: 8px">
+        <summary class="muted" data-i18n="pop.neverList">不再提醒的域名</summary>
+        <div id="neverItems"></div>
+      </details>
+
       <p class="muted" id="cacheMeta" style="margin: 6px 0 0"></p>
 
       <label class="check" data-i18n-title="pop.autoLaunchTitle">
