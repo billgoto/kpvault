@@ -194,7 +194,7 @@ Security baseline: the renderer reaches the main process only through a `context
 | `KPVault-Setup.exe` | The installer; always overwritten under the same name, so the link never changes |
 | `KeePassXC-2.8.0-x64.zip` | Required portable KeePassXC; unzip anywhere permanent |
 
-Source: <https://gitee.com/goobill/kpvault> · Releases (manifest + installer): <https://github.com/billgoto/kpvault-releases/releases/latest>
+Source: <https://github.com/billgoto/kpvault> (canonical) · mirror for mainland China: <https://gitee.com/goobill/kpvault> · Releases (manifest + installer): <https://github.com/billgoto/kpvault-releases/releases/latest>
 
 ---
 

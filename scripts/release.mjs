@@ -3,7 +3,8 @@
  * 发布脚本（v0.3.1 起只有一条链路）：体积门禁 → 生成 update.json →
  * 把「安装包 + 附加文件 + update.json」发到 GitHub Releases → 发布后自检。
  *
- * Gitee 只保存源码，不再参与发布；坚果云 WebDAV 分发已移除。
+ * 源码主库在 GitHub（billgoto/kpvault），Gitee 为国内镜像，不参与发布；
+ * 坚果云 WebDAV 分发已移除。
  * 客户端读的清单地址固定为 `https://github.com/<repo>/releases/latest/download/update.json`，
  * 与 `releases/latest/download/<asset>` 一样是永久链接（tag 名无关，取最新非预发布 release）。
  *

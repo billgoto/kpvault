@@ -194,7 +194,7 @@
 | `KPVault-Setup.exe` | 应用安装包，始终覆盖同名文件，链接不变 |
 | `KeePassXC-2.8.0-x64.zip` | 运行必需的 KeePassXC portable 版，解压到任意固定目录即可 |
 
-源码仓库：<https://gitee.com/goobill/kpvault> · 发布页（清单与安装包）：<https://github.com/billgoto/kpvault-releases/releases/latest>
+源码仓库：<https://github.com/billgoto/kpvault>（主库）· 国内镜像：<https://gitee.com/goobill/kpvault> · 发布页（清单与安装包）：<https://github.com/billgoto/kpvault-releases/releases/latest>
 
 ---
 
