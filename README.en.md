@@ -1,5 +1,10 @@
 # KPVault
 
+[![License: GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
+[![Platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-lightgrey.svg)](#)
+[![Requires: KeePassXC ≥ 2.7.0](https://img.shields.io/badge/requires-KeePassXC%20%E2%89%A5%202.7.0-green.svg)](https://keepassxc.org/download/)
+[![No backend: we run no servers](https://img.shields.io/badge/backend-none%20%7C%20no%20server%20of%20ours-red.svg)](#why-trust-it)
+
 **License: GPL-3.0-only** · Windows x64 · requires your own KeePassXC ≥ 2.7.0
 
 **KPVault is a Windows desktop app for managing passwords.** Every account lives in an encrypted `.kdbx` file (the KeePassXC format) that opens with a single master password; KPVault is the "how do I actually use it every day" layer — search entries, copy with one keystroke, back up automatically, sync across machines, and fill login forms straight from the browser.

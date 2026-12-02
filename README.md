@@ -1,5 +1,10 @@
 # KPVault
 
+[![License: GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
+[![Platform: Windows x64](https://img.shields.io/badge/platform-Windows%20x64-lightgrey.svg)](#)
+[![Requires: KeePassXC ≥ 2.7.0](https://img.shields.io/badge/requires-KeePassXC%20%E2%89%A5%202.7.0-green.svg)](https://keepassxc.org/download/)
+[![No backend: we run no servers](https://img.shields.io/badge/backend-none%20%7C%20no%20server%20of%20ours-red.svg)](#凭什么信它)
+
 **许可证：GPL-3.0-only** · Windows x64 · 运行需自备 KeePassXC ≥ 2.7.0
 
 **KPVault 是一个管理账号密码的 Windows 桌面软件。** 所有账号和密码存在一个加密的 `.kdbx` 文件里（KeePassXC 的格式），打开它需要一把主密码；KPVault 管的是「平时怎么用它」——搜条目、一键复制、自动备份、多台电脑同步、在浏览器登录框里直接填进去。
