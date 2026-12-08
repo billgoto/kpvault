@@ -174,23 +174,37 @@ async function rpcOnce(type, payload = {}) {
 /**
  * 对外统一的 rpc。
  *
- * `NOT_FOUND` 多给几次机会（v0.3.6）：索引刚重建完的空窗期（解锁瞬间、外部变更后
- * 重载索引）条目会短暂查不到。应用侧已经把「先建索引再标记解锁」的顺序修好了，
- * 这里是第二道保险 —— 旧版应用（解锁标记早于索引）靠它也能被救回来。
- * 3 次 × 600ms：大库建索引要一两秒，一次 700ms 不够。
- * 仍然失败就把话说明白，让用户知道该点「刷新列表」，而不是盯着"条目不存在"发呆。
+ * `NOT_FOUND` 分两种原因，处理方式不同（v0.4.3）：
+ *
+ *   1. **索引空窗**：解锁瞬间 / 索引刚重建，条目会短暂查不到。应用侧已把「先建索引
+ *      再标记解锁」的顺序修好，这里是第二道保险（旧版应用靠它也能被救回来）。
+ *   2. **路径已失效**：用户在应用里改了目录结构（重命名分组 = 建新组 + 逐条 mv + 删旧组，
+ *      path 全部重建），而扩展缓存里还留着旧 path。**这类错误等多久都不会自己好** ——
+ *      旧版就是干等 3×600ms 然后报「条目不存在」，用户完全不知道点一下「刷新列表」就好了。
+ *
+ * 所以在重试之前先 `syncIndex(false)` 静默拉一次新索引再重试：
+ * 第 2 种原因立刻被治好；第 1 种原因也顺带多覆盖一层（拉索引本身要几百毫秒，
+ * 正好是空窗期的量级），后面的几次等待依旧保留给大库建索引。
+ *
+ * **必须传 `force=false`**：`force` 会允许空数组覆盖非空缓存（见 `syncIndex` 的注释），
+ * 这里是自动路径，绝不能在用户不知情时把缓存清空。
+ * 应用没解锁 / 桥离线时 `syncIndex` 直接返回，白跑一次也无害。
  */
 async function rpc(type, payload = {}) {
   const first = await rpcOnce(type, payload)
   if (!first || first.ok || first.code !== 'NOT_FOUND') return first
   if (type !== 'reveal' && type !== 'copy') return first
 
+  // 同步重拉一次索引：path 变了的情况会在这一步之后恢复
+  await syncIndex(false).catch(() => {})
+
   for (let i = 0; i < 3; i += 1) {
-    await new Promise((resolve) => setTimeout(resolve, 600))
     const again = await rpcOnce(type, payload)
     if (again?.ok) return again
     // 变成别的错误（比如应用被关掉）就没必要继续等同一个空窗
     if (again && again.code !== 'NOT_FOUND') return again
+    // 第一次重试之后就等一会儿：留给"索引正在重建"的应用几百毫秒
+    if (i < 2) await new Promise((resolve) => setTimeout(resolve, 600))
   }
   return {
     ...first,
@@ -489,6 +503,58 @@ async function prunePrefs(cache) {
   const favs = (s.favs || []).filter((p) => paths.has(p))
   const recent = (s.recent || []).filter((r) => r && paths.has(r.p))
   await chrome.storage.local.set({ favs, recent })
+}
+
+/* ---------------- 后台静默校验（v0.4.3） ---------------- */
+
+/**
+ * 缓存「静默校验」的节流窗口。
+ *
+ * 为什么要节流：content 在首屏、focus、visibilitychange、mousedown(右键)、contextmenu
+ * 都会上报 `menuState`，切几次窗口就可能连着来好几发。`hello` 本身很便宜（本地 HTTP，
+ * 几百微秒），但没必要打到这个密度。
+ *
+ * 3 秒：远小于"用户切回应用改个目录再切回来"的时间（那是几十秒量级），
+ * 又足以把同一波 focus/visibilitychange/右键 收敛成一次。
+ */
+const INDEX_CHECK_MS = 3000
+
+let lastIndexCheckAt = 0
+let indexCheckInFlight = false
+
+/**
+ * 静默校验索引新鲜度：比 `indexVersion`，不一致才真正拉一次 `index`。
+ *
+ * 这是"扩展缓存会在用户操作前变新"的**唯一主动时机**（在此之前只有打开 popup 才会校验）。
+ * 应用端每次写库都会让 `indexVersion` 变（`markFresh()`），但从不会主动通知扩展 ——
+ * 于是在应用里改了目录结构之后，缓存会一直停在旧 path 上，直到用户恰好打开一次 popup，
+ * 中间所有右键填充/复制都以「条目不存在」告终。
+ *
+ * 三条硬约束：
+ *   1. **`force=false`**：`syncIndex` 的 `force` 分支允许空数组覆盖非空缓存，自动路径绝不能碰；
+ *   2. **绝不 await 到菜单绘制路径上**：`paintMenu()` 必须保持同步（`refresh()` 要赶在菜单
+ *      渲染前发出），所以调用方一律 `void`；
+ *   3. **失败一律吞掉**：应用没启动/没解锁是常态，这不是错误，用户也不需要知道。
+ */
+async function checkIndexFreshness() {
+  const now = Date.now()
+  if (indexCheckInFlight) return
+  if (now - lastIndexCheckAt < INDEX_CHECK_MS) return
+  indexCheckInFlight = true
+  lastIndexCheckAt = now
+  try {
+    const r = await syncIndex(false)
+    // 真拉到了新数据：角标是按旧缓存算的，顺手全部重算一遍
+    // （改了目录结构通常不改变匹配条数，但改了分组/网址会）
+    if (r?.ok && r.cached === false) {
+      console.debug('[kpvault] index refreshed', { count: r.count })
+      void badgeAllTabs()
+    }
+  } catch {
+    /* 离线/锁定：忽略 */
+  } finally {
+    indexCheckInFlight = false
+  }
 }
 
 /* ---------------- 角标 ---------------- */
@@ -1186,6 +1252,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             sendResponse({ ok: false, code: 'NO_TAB' })
             return
           }
+          /**
+           * 顺带做一次**静默索引校验**（v0.4.3），必须放在任何 await 之前、且用 `void`：
+           *   1. content 在首屏 / focus / visibilitychange / 右键 mousedown / contextmenu
+           *      都会上报，这是"用户从应用切回浏览器"时最可靠的一个钩子 ——
+           *      比打开 popup 早，也覆盖了「直接右键填充、根本不打开 popup」这条常走的路径；
+           *   2. `detached` 出去跑，本次菜单用的仍可能是旧缓存里的 path，
+           *      但 `rpc()` 里的 NOT_FOUND → 重拉 → 重试 已经垫住这一层，下次右键就是新数据了。
+           */
+          void checkIndexFreshness()
           const p = msg.payload || {}
           const url = stripHash((sender.tab && sender.tab.url) || p.url || '')
           const isLogin = Boolean(p.isLogin)
@@ -1215,6 +1290,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
         /** 浮层用：当前域名匹配的候选（只给这一页的，绝不下发全量索引） */
         case 'matches': {
+          // 与 menuState 同理：浮层打开 = 用户正要操作条目，是最该保证缓存新鲜的时机。
+          // 不 await —— 本次清单可以先用旧缓存给出，NOT_FOUND 那条路会兜住。
+          void checkIndexFreshness()
           // 锁定也给候选：候选只有标题/用户名，不含密码；点选后 reveal 才要解锁
           const cache = await readCache()
           if (!cache) {
