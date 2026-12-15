@@ -231,14 +231,88 @@ const LAUNCH_TIMEOUT_MS = 20_000
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
-/** 触发外部协议后 Chrome 常留下一个空白标签页，用完即收 */
+/* ---- 拉起状态（v0.4.4）：让"在拉起、请点确认"在标签页里看得见 ----
+ *
+ * 原来这里只做一个后台标签页 + 静默 sleep，用户几乎察觉不到：
+ *   - 标签栏里多出一个空白标签页，标题和图标都是默认的；
+ *   - 页面本来就是协议 URL，Chrome 的确认框挂在它上面，万一没顶到前台就完全不可见；
+ *   - 轮询到底是在等应用启动、还是卡在确认框，界面上一概说不清。
+ *
+ * 可行的做法（Chrome 的标签标题是只读的，`tabs.update` 不支持 `title`；协议页
+ * 也不能注入脚本）：
+ *   1. 确认标签页**高亮**（`highlighted: true`）并切到前台 —— 标签栏里一眼能看到；
+ *   2. 扩展图标**角标**改成「确认」/「启动中」（全局生效，在哪个标签页都能看见）；
+ *   3. 扩展图标**悬停提示**（`action.setTitle`）给出完整说明；
+ *   4. 原页面（如果是 http 页）里再弹一条常驻 toast（用户切回去也能看到）。
+ */
+/** 仍是拉起用的标签（已授权离开协议页后，`onUpdated` 据此把状态交还） */
+const launchTabs = new Set()
+
+/**
+ * 把"请点确认 / 启动中 / 失败"推到扩展图标角标，用户在任意标签页都能看见。
+ *
+ * ⚠️ 必须逐 tab 写：Chrome 的角标有"全局默认 + 按 tab 覆盖"两层，用户当前标签页
+ * 之前已经被 `badgeForTab` 写过匹配条数（per-tab），只改全局是盖不过它的。
+ * 把每个 tab 都写成同一状态文字，切到哪个标签页看到都一样。
+ * `text=''` 表示清掉，随后各 tab 会由 `badgeAllTabsSoon()` 恢复成匹配条数。
+ */
+async function setLaunchBadge(text, color = '#c2410c', title = '') {
+  launchBadgeActive = Boolean(text)
+  const fallback = (chrome.i18n && chrome.i18n.getMessage && chrome.i18n.getMessage('appName')) || 'KPVault'
+  try {
+    await chrome.action.setBadgeText({ text: text || '' })
+    if (text) await chrome.action.setBadgeBackgroundColor({ color })
+    await chrome.action.setTitle({ title: title || fallback })
+  } catch {
+    /* 忽略 */
+  }
+  try {
+    const tabs = await chrome.tabs.query({})
+    for (const t of tabs) {
+      if (typeof t.id !== 'number') continue
+      await chrome.action.setBadgeText({ tabId: t.id, text: text || '' })
+      if (text) await chrome.action.setBadgeBackgroundColor({ tabId: t.id, color })
+    }
+  } catch {
+    /* 忽略 */
+  }
+}
+
+/** 失败角标：闪「!」+ 悬停原因，几秒后清掉并恢复各标签页的匹配条数 */
+let failBadgeTimer = null
+function flashLaunchFailBadge(reason) {
+  if (failBadgeTimer) clearTimeout(failBadgeTimer)
+  void setLaunchBadge('!', '#b91c1c', reason)
+  failBadgeTimer = setTimeout(() => {
+    failBadgeTimer = null
+    // 期间若又有新的拉起在跑，别清掉它的角标
+    if (launchTabs.size > 0) return
+    void setLaunchBadge('').then(() => badgeAllTabsSoon())
+  }, 4500)
+}
+
+/** 把拉起标签高亮并切到前台（确认框必须在前台标签上才看得见） */
+async function focusLaunchTab(tabId) {
+  if (tabId == null) return
+  try {
+    await chrome.tabs.update(tabId, { active: true, highlighted: true })
+  } catch {
+    /* 标签已被关掉 */
+  }
+}
+
+/** 触发外部协议后 Chrome 常留下一个空白标签页，用完即收；顺手把角标与状态清掉 */
 async function closeLaunchTab(tabId) {
   if (tabId == null) return
+  launchTabs.delete(tabId)
   try {
     await chrome.tabs.remove(tabId)
   } catch {
     /* 已被 Chrome 关掉 */
   }
+  await setLaunchBadge('')
+  // 角标让位结束：把各标签页的"匹配条数"恢复（`setLaunchBadge('')` 把所有 per-tab 写空后）
+  void badgeAllTabs()
 }
 
 /**
@@ -251,7 +325,15 @@ async function tabStillOnProtocol(tabId) {
   if (tabId == null) return false
   try {
     const t = await chrome.tabs.get(tabId)
-    return typeof t?.url === 'string' && t.url.startsWith('kpvault:')
+    // 刚创建的标签在导航完成前 `url` 还是 about:blank/空，`pendingUrl` 才是目标。
+    // 两个都看，否则"还没开始导航"会被误判成"已经离开协议页 → 已授权"。
+    const url = String(t?.url || '')
+    const pending = String(t?.pendingUrl || '')
+    if (pending.startsWith('kpvault:')) return true
+    if (url.startsWith('kpvault:')) return true
+    // 还在 loading 且 url 为空：视为协议页还没落地，按"仍在协议页"处理更安全
+    if (!url && t?.status === 'loading') return true
+    return false
   } catch {
     return false
   }
@@ -269,18 +351,22 @@ async function finishLaunch(tabId, prevTabId) {
 }
 
 async function launchApp() {
-  // 记住原标签：确认框必须让那个新标签在前台才看得见，用完得把用户送回来
+  // 记住原标签：确认框必须让那个新标签在前台才看得见，用完得把用户送回来；
+  // 原标签通常就是用户正在看的网页，拉起过程的提示也可以直接弹在它上面。
   let prevTabId = null
+  let prevUrl = ''
   try {
     const [cur] = await chrome.tabs.query({ active: true, currentWindow: true })
     prevTabId = cur?.id ?? null
+    prevUrl = cur?.url || ''
   } catch {
     /* 拿不到就退化成"系统自己决定焦点" */
   }
+  const prevIsWeb = /^https?:/i.test(prevUrl)
 
   let tabId = null
   try {
-    // 先静默触发：已授权（勾过「始终允许」）时标签会立刻离开协议页，用户完全无感
+    // 仍然先静默创建：已授权（勾过「始终允许」）时标签会立刻离开协议页，不抢用户视线。
     const tab = await chrome.tabs.create({ url: LAUNCH_URL, active: false })
     tabId = tab?.id ?? null
   } catch {
@@ -290,32 +376,104 @@ async function launchApp() {
       message: KP_T('bg.protocolFailed'),
     }
   }
+  if (tabId != null) launchTabs.add(tabId)
+
+  // 原网页上先亮一条常驻提示：用户回到网页时还能看到"正在拉起"的状态
+  if (prevTabId != null && prevIsWeb) {
+    void toastInPage(prevTabId, KP_T('bg.launchToastConfirm'), false, 0)
+  }
 
   /**
    * 关键一步（v0.3.9）：Chrome 的「要打开 KPVault 吗？」是**页面级模态**，
    * 挂在发起导航的那个标签上。标签在后台时它根本不可见 —— 这正是"点了启动没反应、
    * 只有切到新标签才看到提示"的原因。
    *
-   * 判据：已授权时标签会立刻离开 `kpvault:`；仍停在那儿说明卡在确认框，把它顶到前台。
+   * 先等一个很短的窗口：已授权时标签会立刻离开 `kpvault:`；仍停在 `kpvault:` 说明
+   * 卡在确认框，就立刻把它高亮 + 切到前台（原来固定 sleep 700ms 才顶，白白多等一截）。
    */
-  await sleep(700)
-  if (await tabStillOnProtocol(tabId)) {
-    try {
-      await chrome.tabs.update(tabId, { active: true })
-    } catch {
-      /* 标签已被关掉 */
-    }
+  /** 把拉起标签高亮并切到前台（确认框必须在前台标签上才看得见） */
+  const activateTab = async (id) => {
+    if (id == null) return
+    launchTabs.add(id)
+    await focusLaunchTab(id)
+    void setLaunchBadge(KP_T('bg.launchBadgeNeed'), '#c2410c', KP_T('bg.launchTipConfirm'))
   }
+  let activated = false
+  const activateNow = async () => {
+    if (activated) return
+    activated = true
+    await activateTab(tabId)
+  }
+
+  let leftProtocolAt = 0
+  const waitLeft = async (ms) => {
+    const until = Date.now() + ms
+    while (Date.now() < until) {
+      if (!(await tabStillOnProtocol(tabId))) {
+        leftProtocolAt = leftProtocolAt || Date.now()
+        return true
+      }
+      await sleep(120)
+    }
+    return false
+  }
+
+  // 先给已授权的"瞬间离开"一点时间（无感路径）；没离开就马上顶到前台。
+  // 窗口比原来手写 sleep(700) 略短一点，但足够让已授权的导航启动。
+  if (!(await waitLeft(600))) {
+    await activateNow()
+  }
+
+  /** 上一次自动把确认标签顶回前台的时间（防止用户主动切走后被反复拽回来） */
+  let lastAutoFocusAt = activated ? Date.now() : 0
 
   const deadline = Date.now() + LAUNCH_TIMEOUT_MS
   let lastRecover = 0
+  /** 同一状态只推一次：'confirm'（等用户点打开）或 'starting'（已授权、等应用启动） */
+  let phase = ''
+  /** 角标 + 悬停提示当前显示的内容，用于去重 */
+  let lastBadge = ''
+
+  const pushPhase = async (next) => {
+    if (phase === next) return
+    phase = next
+    const isConfirm = next === 'confirm'
+    const badge = KP_T(isConfirm ? 'bg.launchBadgeNeed' : 'bg.launchBadgeStarting')
+    const tip = KP_T(isConfirm ? 'bg.launchTipConfirm' : 'bg.launchTipStarting')
+    if (badge + tip !== lastBadge) {
+      lastBadge = badge + tip
+      void setLaunchBadge(badge, isConfirm ? '#c2410c' : '#2563eb', tip)
+    }
+    // 原网页上的常驻提示随手一起换：用户切回去时能知道"已授权、正在启动"
+    if (prevTabId != null && prevIsWeb) {
+      void toastInPage(prevTabId, KP_T(isConfirm ? 'bg.launchToastConfirm' : 'bg.launchToastStarting'), false, 0)
+    }
+  }
+
   while (Date.now() < deadline) {
     await sleep(LAUNCH_POLL_MS)
     const hello = await rpc('hello')
     if (hello?.ok) {
+      if (prevTabId != null && prevIsWeb) {
+        // 原网页上的常驻提示换成结果（几秒后自动消失）
+        void toastInPage(prevTabId, KP_T('bg.launchToastDone'), false, 3000)
+      }
       await finishLaunch(tabId, prevTabId)
       const locked = Boolean(hello.locked)
       return { ok: true, locked, message: locked ? KP_T('bg.startedWaiting') : KP_T('bg.started') }
+    }
+    const still = await tabStillOnProtocol(tabId)
+    if (still) {
+      if (!(await isTabActive(tabId)) && Date.now() - lastAutoFocusAt > 5000) {
+        // 用户刚把确认标签切走了：先不抢焦点，5 秒后如果还停在确认页就再顶回一次
+        // （确认框只有在前台标签上才看得见，一直压在后台等于用户永远看不到它）
+        await activateTab(tabId)
+        lastAutoFocusAt = Date.now()
+      }
+      await pushPhase('confirm')
+    } else if (leftProtocolAt) {
+      // 用户已点了「打开」，协议被系统接管，应用在冷启动中
+      await pushPhase('starting')
     }
     // 存量配置里的端口可能还停在漂移后的值（v1.45 前的老版本写进过 config）：
     // 每 2 秒顺手探一次，命中即写回 storage，下一轮 rpc 就用新端口
@@ -327,21 +485,45 @@ async function launchApp() {
   }
 
   const stuck = await tabStillOnProtocol(tabId)
-  await finishLaunch(tabId, prevTabId)
+  // 失败：标签留着（还在协议页说明用户正看着确认框，关掉只会更糊涂）；把失败原因
+  // 写进扩展角标悬停提示，并在原网页上弹一条常驻错误提示。
+  if (tabId != null) launchTabs.delete(tabId)
+  const failMsg = stuck ? KP_T('bg.confirmNotClicked') : KP_T('bg.startTimeout')
+  flashLaunchFailBadge(failMsg)
+  if (prevTabId != null && prevIsWeb) {
+    void toastInPage(prevTabId, failMsg, true, 0)
+  }
+  // 还在协议页 = 用户正看着那个确认框，焦点留在它上面；否则切回原标签。
+  if (!stuck && prevTabId != null && prevTabId !== tabId) {
+    try {
+      await chrome.tabs.update(prevTabId, { active: true })
+    } catch {
+      /* 原标签也可能被关掉了 */
+    }
+  }
 
   if (stuck) {
     return {
       ok: false,
       code: 'LAUNCH_DECLINED',
-      message:
-        KP_T('bg.confirmNotClicked'),
+      message: failMsg,
     }
   }
   return {
     ok: false,
     code: 'LAUNCH_TIMEOUT',
-    message:
-      KP_T('bg.startTimeout'),
+    message: failMsg,
+  }
+}
+
+/** 当前这个标签页是否在前台（用户可能切走了；确认框若藏在后台就没人点） */
+async function isTabActive(tabId) {
+  if (tabId == null) return false
+  try {
+    const t = await chrome.tabs.get(tabId)
+    return Boolean(t?.active)
+  } catch {
+    return false
   }
 }
 
@@ -559,12 +741,17 @@ async function checkIndexFreshness() {
 
 /* ---------------- 角标 ---------------- */
 
+/** 拉起状态是否占着角标（`launchBadge` 非空时，角标不能被"匹配条数"覆盖） */
+let launchBadgeActive = false
+
 /**
  * 角标只反映"缓存里这个站点有几条"——**不看是否解锁**。
  * 缓存是元数据（标题/用户名/域名），不含密码；真正的门槛在 `reveal`。
+ * 拉起应用期间（`launchBadgeActive`）角标让位给拉起状态。
  */
 async function badgeForTab(tabId, url) {
   if (typeof tabId !== 'number') return
+  if (launchBadgeActive) return
   const cache = await readCache()
   const n = cache ? KP.matchEntries(cache.entries, url || '').length : 0
   try {
@@ -585,8 +772,35 @@ async function badgeAllTabs() {
   for (const t of tabs) void badgeForTab(t.id, t.url)
 }
 
+/**
+ * 拉起状态清掉后过一小会儿重算各标签页的角标。
+ * 为什么不一清除就立刻重算：`setLaunchBadge('')` 与 `badgeAllTabs` 之间有竞态
+ * （全局角标 vs 分标签角标），延后一拍能确保全局角标已经空掉、分标签的条数才能回来。
+ */
+function badgeAllTabsSoon() {
+  setTimeout(() => {
+    if (!launchBadgeActive) void badgeAllTabs()
+  }, 300)
+}
+
 chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
-  if (info.url || info.status === 'complete') void badgeForTab(tabId, tab?.url)
+  if (!(info.url || info.status === 'complete')) return
+  // 拉起用的标签一旦离开协议页（用户点了「打开」），它就不该再被当作拉起标签。
+  // 新建标签可能先给一个 about:blank 的过渡 URL，不能算"离开"。
+  if (launchTabs.has(tabId) && info.url) {
+    const u = String(info.url)
+    if (!u.startsWith('kpvault:') && !u.startsWith('about:')) launchTabs.delete(tabId)
+  }
+  void badgeForTab(tabId, tab?.url)
+})
+
+// 拉起用的标签被用户手动关掉：别让"请点打开"的角标一直悬着（清掉后恢复各标签页的匹配条数）
+chrome.tabs.onRemoved.addListener((tabId) => {
+  if (!launchTabs.has(tabId)) return
+  launchTabs.delete(tabId)
+  if (launchTabs.size === 0) {
+    void setLaunchBadge('').then(() => badgeAllTabsSoon())
+  }
 })
 
 chrome.tabs.onActivated.addListener(({ tabId }) => {
@@ -1061,12 +1275,16 @@ chrome.tabs.onRemoved.addListener((tabId) => {
  * 那时候 content.js 的消息通道也可能是断的，提示得自己注入。
  * `activeTab` 会在用户点右键菜单项时授予，脚本注入因此可用。
  */
-async function toastInPage(tabId, text, isError = false) {
+/**
+ * `ms = 0` 表示常驻（不自动消失），由下一次同 id 的 toast 覆盖或调用方手动移除；
+ * 拉起应用的"请点确认"提示就用它 —— 确认框可能挂在页面上等用户几秒，2.6 秒就消失太短。
+ */
+async function toastInPage(tabId, text, isError = false, ms = 2600) {
   if (!tabId) return
   try {
     await chrome.scripting.executeScript({
       target: { tabId },
-      func: (msg, err) => {
+      func: (msg, err, ttl) => {
         const ID = '__kpvault_toast__'
         const old = document.getElementById(ID)
         if (old) old.remove()
@@ -1088,12 +1306,28 @@ async function toastInPage(tabId, text, isError = false) {
           `border:1px solid ${err ? '#6b2a2a' : '#2a2f3a'}`,
         ].join(';')
         document.body.appendChild(d)
-        setTimeout(() => d.remove(), 2600)
+        if (ttl > 0) setTimeout(() => d.remove(), ttl)
       },
-      args: [text, Boolean(isError)],
+      args: [text, Boolean(isError), Number(ms) || 0],
     })
   } catch {
     /* 页面不允许注入（chrome://、PDF 阅读器等）：静默，剪贴板结果本身仍可感知 */
+  }
+}
+
+/** 移除页面内的常驻 toast（拉起结束 / 失败时调用） */
+async function clearToastInPage(tabId) {
+  if (tabId == null) return
+  try {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => {
+        const old = document.getElementById('__kpvault_toast__')
+        if (old) old.remove()
+      },
+    })
+  } catch {
+    /* 页面已关闭 / 不可注入 */
   }
 }
 
@@ -1201,7 +1435,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const p = msg.payload || {}
           // 页面侧（content.js）发来的不带 tabId，用 sender 的 tab 补上
           const tabId = Number(p.tabId) || (sender && sender.tab && sender.tab.id) || 0
-          await toastInPage(tabId, String(p.text || ''), Boolean(p.err))
+          // ttl=0 由页面侧显式传 0：常驻；不传时用默认 2600ms
+          const ttl = typeof p.ttl === 'number' && p.ttl >= 0 ? p.ttl : 2600
+          await toastInPage(tabId, String(p.text || ''), Boolean(p.err), ttl)
+          sendResponse({ ok: true })
+          return
+        }
+        case 'clearToast': {
+          // content.js 常驻提示的"结束"通道：移除页面内那条提示
+          const tabId = sender && sender.tab && sender.tab.id
+          if (tabId) await clearToastInPage(tabId)
           sendResponse({ ok: true })
           return
         }

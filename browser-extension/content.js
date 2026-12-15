@@ -240,9 +240,13 @@
   /**
    * 页面内轻提示。用于"右键菜单 → 要拉起应用"这种**没有浮层可显示进度**的场景：
    * 拉起要等十几秒，中间没有任何反馈会让人以为按钮没反应。
+   *
+   * v0.4.4：新增 `ttl`（毫秒，0 = 常驻；返回一个可调的移除句柄）。
+   * 拉起确认要等用户点「打开」，2.6 秒的 toast 根本撑不到那一刻 ——
+   * 所以拉起路径一律用常驻提示，等结果出来再换文案或移除。
    */
-  function notify(text, isErr = false) {
-    void bg('toast', { text, err: Boolean(isErr) })
+  function notify(text, isErr = false, ttl = 2600) {
+    void bg('toast', { text, err: Boolean(isErr), ttl })
   }
 
   /* ---------------- 浮层 ---------------- */
@@ -1005,17 +1009,24 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
 
     let r = await bg('reveal', { path: entry.p, url: location.href })
 
-    // 应用没启动：拉起后把这次填充做完（右键菜单没有浮层，用页面内提示顶住十几秒的空窗）
+    // 应用没启动：拉起后把这次填充做完（右键菜单没有浮层，用页面内常驻提示顶住十几秒的空窗；
+    // 原来用 2.6 秒自动消失的 notify，确认框还没等到就没了，v0.4.4 起一律常驻到出结果）
     if (r && r.code === 'OFFLINE') {
-      notify(KP_T('cnt.starting'))
+      notify(KP_T('cnt.starting'), false, 0)
       const b = await bg('ensureBridge')
-      if (!b || !b.ok) return { ok: false, message: (b && b.message) || KP_T('cnt.startFailed') }
+      if (!b || !b.ok) {
+        notify((b && b.message) || KP_T('cnt.startFailed'), true, 5000)
+        return { ok: false, message: (b && b.message) || KP_T('cnt.startFailed') }
+      }
       // 拉起要十几秒，页面可能已经重渲染：目标框脱离文档就不能再往里写
       if (!pw.isConnected) return { ok: false, message: KP_T('cnt.startedAnchorLost') }
       if (b.locked) {
-        notify(KP_T('cnt.unlockRightClick'))
+        notify(KP_T('cnt.unlockRightClick'), false, 0)
         const w = await bg('waitUnlock')
-        if (!w || !w.ok) return { ok: false, message: (w && w.message) || KP_T('cnt.unlockTimeout') }
+        if (!w || !w.ok) {
+          notify((w && w.message) || KP_T('cnt.unlockTimeout'), true, 6000)
+          return { ok: false, message: (w && w.message) || KP_T('cnt.unlockTimeout') }
+        }
         if (!pw.isConnected) return { ok: false, message: KP_T('cnt.unlockedAnchorLost') }
       }
       r = await bg('reveal', { path: entry.p, url: location.href })
@@ -1057,16 +1068,22 @@ button.primary { background: #1d2a45; border-color: #4f8cff; }
 
     let r = await bg('copy', { path: entry.p, field: f, url: location.href })
 
-    // 应用没启动：拉起后把这次复制做完（右键菜单没有浮层，用页面内提示顶住十几秒的空窗）
+    // 应用没启动：拉起后把这次复制做完（右键菜单没有浮层，用页面内常驻提示顶住十几秒的空窗）
     if (r && r.code === 'OFFLINE') {
-      notify(KP_T('cnt.starting'))
+      notify(KP_T('cnt.starting'), false, 0)
       const b = await bg('ensureBridge')
-      if (!b || !b.ok) return { ok: false, message: (b && b.message) || KP_T('cnt.startFailed') }
+      if (!b || !b.ok) {
+        notify((b && b.message) || KP_T('cnt.startFailed'), true, 5000)
+        return { ok: false, message: (b && b.message) || KP_T('cnt.startFailed') }
+      }
       if (b.locked) {
         // 应用窗口承接解锁（方案 B）：等它解锁，再回来复制
-        notify(KP_T('cnt.unlockToCopy', { name }))
+        notify(KP_T('cnt.unlockToCopy', { name }), false, 0)
         const w = await bg('waitUnlock')
-        if (!w || !w.ok) return { ok: false, message: (w && w.message) || KP_T('cnt.unlockTimeout') }
+        if (!w || !w.ok) {
+          notify((w && w.message) || KP_T('cnt.unlockTimeout'), true, 6000)
+          return { ok: false, message: (w && w.message) || KP_T('cnt.unlockTimeout') }
+        }
       }
       r = await bg('copy', { path: entry.p, field: f, url: location.href })
     }
